@@ -8,31 +8,6 @@ A modular, defensive-only passive reconnaissance, configuration auditing, and se
 - Both the CLI (`--authorized`) and the Web UI (explicit confirmation checkbox) refuse to execute scans without affirmative confirmation.
 - **Strictly Passive & Bounded:** No fuzzing, brute-forcing, credential testing, active exploitation, or intrusive payloads are included. All socket/HTTP operations enforce a **3-second timeout** and a **maximum of 10 concurrent worker threads**.
 
-## Project Structure
-
-```text
-posture-scanner/
-├── scanner/
-│   ├── __init__.py          # Shared guardrails, timeouts, target validation
-│   ├── dns_recon.py         # DNS records (A, AAAA, MX, NS, TXT, CNAME) + crt.sh subdomains
-│   ├── whois_recon.py       # Registrar, creation/expiry dates, domain age, nameservers, DNSSEC
-│   ├── tech_fingerprint.py  # Passive web server, CDN/WAF, CMS, frontend, backend detection
-│   ├── http_tls.py          # TLS version/cipher/cert expiry, HTTP->HTTPS redirect, headers
-│   ├── port_check.py        # Bounded TCP check on 14 common ports + passive banner read
-│   ├── passive_checks.py    # robots.txt, security.txt, /.env & /.git/HEAD status checks, cookies, mixed content
-│   ├── scorer.py            # Deterministic 0-100 posture scoring engine & deductions
-│   ├── db.py                # Normalized SQLite persistence
-│   └── runner.py            # Scan orchestrator & Markdown report generator
-├── web/
-│   ├── index.html           # Single-page dark-mode dashboard
-│   ├── style.css            # Pitch-black / dark-slate theme (#0d1117 / #161b22)
-│   └── app.js               # Vanilla JS client, score ring, filterable tables, history & export
-├── tests/
-│   └── test_scorer.py       # Unit tests for scoring math, parsers, guardrails, and SQLite
-├── app.py                   # Flask API & static frontend server
-├── cli.py                   # Standalone CLI runner
-└── requirements.txt         # Minimal Python dependencies
-```
 
 ## Setup
 
