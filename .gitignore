@@ -1,0 +1,32 @@
+# Virtual Environments
+.venv/
+venv/
+env/
+
+# Python Bytecode & Caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# SQLite Databases & Local Scan Outputs
+*.db
+*.sqlite
+*.sqlite3
+posture_scans.db
+reports/
+*.json
+!package.json
+!tests/fixtures/*.json
+
+# Environment & Secrets
+.env
+.env.*
+
+# OS & Editor Artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

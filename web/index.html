@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Authorized Website Security Posture &amp; Recon Dashboard</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell" id="appShell">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-inner">
+        <div class="brand">
+          <div class="brand-badge">PAS</div>
+          <div class="brand-text">
+            <h1>PostureGuard</h1>
+            <p class="muted">Passive Security Audit</p>
+          </div>
+          <button
+            type="button"
+            id="sidebarCollapseBtn"
+            class="icon-btn sidebar-toggle-btn"
+            title="Collapse Scan History sidebar"
+            aria-label="Collapse Scan History sidebar"
+            aria-controls="sidebar"
+            aria-expanded="true"
+          >&#x25C0;</button>
+        </div>
+
+        <div class="sidebar-section-header">
+          <span>Scan History</span>
+          <button id="refreshHistoryBtn" class="icon-btn" title="Refresh history">&#x21bb;</button>
+        </div>
+        <div id="historyList" class="history-list">
+          <p class="empty-hint">No scans recorded yet.</p>
+        </div>
+
+        <div class="guardrail-box">
+          <strong>Authorized Use Only</strong>
+          <p>Passive recon &amp; defensive config checks only. 3s timeouts, max 10 workers. No fuzzing or active exploitation.</p>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="top-bar">
+        <button
+          type="button"
+          id="sidebarExpandBtn"
+          class="secondary-btn sidebar-expand-btn"
+          title="Expand Scan History sidebar"
+          aria-label="Expand Scan History sidebar"
+          aria-controls="sidebar"
+          aria-expanded="false"
+        >
+          <span aria-hidden="true">&#x25B6;</span>
+          <span>History</span>
+        </button>
+        <form id="scanForm" class="scan-form" autocomplete="off">
+          <div class="input-row">
+            <input
+              type="text"
+              id="targetInput"
+              name="target"
+              placeholder="Enter authorized domain or URL (e.g., example.com)"
+              aria-label="Target domain or URL"
+              required
+            />
+            <button type="submit" id="runScanBtn" class="primary-btn">
+              <span class="btn-label">Run Scan</span>
+              <span class="spinner hidden" id="scanSpinner"></span>
+            </button>
+          </div>
+          <label class="auth-checkbox">
+            <input type="checkbox" id="authorizedCheck" />
+            <span>I confirm I am explicitly authorized to perform passive reconnaissance and security posture auditing on this target.</span>
+          </label>
+        </form>
+
+        <div class="export-actions">
+          <button id="exportJsonBtn" class="secondary-btn" disabled>Export JSON</button>
+          <button id="exportMdBtn" class="secondary-btn" disabled>Export Markdown</button>
+        </div>
+      </header>
+
+      <div id="statusBanner" class="status-banner hidden" role="alert"></div>
+
+      <section id="emptyState" class="empty-state">
+        <div class="empty-card">
+          <h2>Ready for Passive Security Posture Assessment</h2>
+          <p>Enter an authorized domain or URL above, confirm authorization, and click <strong>Run Scan</strong> — or select a previous scan from the SQLite history sidebar.</p>
+          <div class="rubric-pills">
+            <span>TLS &amp; Cert Audit</span>
+            <span>Security Headers</span>
+            <span>WHOIS &amp; DNSSEC</span>
+            <span>crt.sh Subdomains</span>
+            <span>Tech Fingerprinting</span>
+            <span>14 Common Ports</span>
+          </div>
+        </div>
+      </section>
+
+      <div id="dashboardBody" class="hidden">
+        <section class="scan-meta-bar">
+          <div>
+            <h2 id="activeTargetTitle">—</h2>
+            <p id="activeTargetMeta" class="muted">—</p>
+          </div>
+          <div class="grade-pill-wrap">
+            <span class="grade-label">Grade</span>
+            <span id="gradeBadge" class="grade-badge">—</span>
+          </div>
+        </section>
+
+        <section class="overview-grid">
+          <article class="card score-card">
+            <div class="score-ring-wrap">
+              <svg class="score-ring" viewBox="0 0 120 120" aria-hidden="true">
+                <circle class="ring-track" cx="60" cy="60" r="50" />
+                <circle class="ring-progress" id="scoreRingCircle" cx="60" cy="60" r="50" />
+              </svg>
+              <div class="score-ring-text">
+                <span id="postureScoreValue">0</span>
+                <small>/ 100</small>
+              </div>
+            </div>
+            <div class="score-details">
+              <span class="card-label">Security Score</span>
+              <span id="exposureScoreText" class="muted">Exposure Risk: 0/100</span>
+            </div>
+          </article>
+
+          <article class="card metric-card">
+            <span class="card-label">Risk Level</span>
+            <strong id="riskLevelValue" class="metric-value">—</strong>
+            <span id="deductionsText" class="muted">0 pts deducted</span>
+          </article>
+
+          <article class="card metric-card">
+            <span class="card-label">Subdomains Found</span>
+            <strong id="subdomainsCountValue" class="metric-value">0</strong>
+            <span class="muted">crt.sh passive CT</span>
+          </article>
+
+          <article class="card metric-card">
+            <span class="card-label">Open Ports</span>
+            <strong id="openPortsCountValue" class="metric-value">0</strong>
+            <span id="sensitivePortsHint" class="muted">14 common ports</span>
+          </article>
+
+          <article class="card metric-card">
+            <span class="card-label">Technologies</span>
+            <strong id="techCountValue" class="metric-value">0</strong>
+            <span class="muted">Passive fingerprint</span>
+          </article>
+
+          <article class="card metric-card">
+            <span class="card-label">Total Findings</span>
+            <strong id="findingsCountValue" class="metric-value">0</strong>
+            <span id="criticalHighHint" class="muted">0 Critical / 0 High</span>
+          </article>
+        </section>
+
+        <nav class="tabs-bar" role="tablist">
+          <button class="tab-btn active" data-tab="findingsTab" role="tab">Vulnerabilities &amp; Misconfigurations</button>
+          <button class="tab-btn" data-tab="dnsTab" role="tab">Subdomains &amp; DNS Records</button>
+          <button class="tab-btn" data-tab="whoisTechTab" role="tab">Domain WHOIS &amp; Tech Stack</button>
+          <button class="tab-btn" data-tab="portsTab" role="tab">Open Ports &amp; Banners</button>
+          <button class="tab-btn" data-tab="httpTlsTab" role="tab">HTTP Headers &amp; TLS Details</button>
+        </nav>
+
+        <section id="findingsTab" class="tab-panel active">
+          <div class="panel-toolbar">
+            <h3>Posture Deductions &amp; Remediation</h3>
+            <div class="filter-group" id="severityFilters">
+              <button class="filter-chip active" data-severity="All">All</button>
+              <button class="filter-chip" data-severity="Critical">Critical</button>
+              <button class="filter-chip" data-severity="High">High</button>
+              <button class="filter-chip" data-severity="Medium">Medium</button>
+              <button class="filter-chip" data-severity="Low">Low</button>
+              <button class="filter-chip" data-severity="Info">Info</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Severity</th>
+                  <th>Rule / Category</th>
+                  <th>Finding &amp; Evidence</th>
+                  <th>Deduction</th>
+                  <th>Remediation</th>
+                </tr>
+              </thead>
+              <tbody id="findingsTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="dnsTab" class="tab-panel">
+          <div class="split-grid">
+            <div class="card">
+              <div class="panel-toolbar">
+                <h3>Discovered Subdomains (crt.sh)</h3>
+                <input type="text" id="subdomainSearch" class="mini-input" placeholder="Filter subdomains..." />
+              </div>
+              <div id="subdomainsContainer" class="subdomain-list"></div>
+            </div>
+            <div class="card">
+              <h3>DNS Records</h3>
+              <div id="dnsRecordsContainer" class="dns-records-grid"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="whoisTechTab" class="tab-panel">
+          <div class="split-grid">
+            <div class="card">
+              <h3>Domain Registration (WHOIS)</h3>
+              <dl id="whoisDetails" class="kv-list"></dl>
+            </div>
+            <div class="card">
+              <h3>Detected Technology Stack</h3>
+              <div id="techStackContainer" class="tech-groups"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="portsTab" class="tab-panel">
+          <div class="card">
+            <h3>Open Common Service Ports &amp; Passive Banners</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Port</th>
+                    <th>Service</th>
+                    <th>State</th>
+                    <th>Exposure</th>
+                    <th>Passive Banner</th>
+                  </tr>
+                </thead>
+                <tbody id="portsTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section id="httpTlsTab" class="tab-panel">
+          <div class="split-grid">
+            <div class="card">
+              <h3>TLS Certificate &amp; Transport</h3>
+              <dl id="tlsDetails" class="kv-list"></dl>
+            </div>
+            <div class="card">
+              <h3>Security Headers &amp; Server Banners</h3>
+              <div id="headersChecklist" class="headers-list"></div>
+            </div>
+          </div>
+          <div class="split-grid top-gap">
+            <div class="card">
+              <h3>Passive Posture Signals</h3>
+              <dl id="passiveSignals" class="kv-list"></dl>
+            </div>
+            <div class="card">
+              <h3>Cookies Audit (Flags Only)</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Cookie Name</th>
+                      <th>Type</th>
+                      <th>Secure</th>
+                      <th>HttpOnly</th>
+                      <th>SameSite</th>
+                    </tr>
+                  </thead>
+                  <tbody id="cookiesTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

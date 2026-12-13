@@ -1,0 +1,423 @@
+"""Deterministic 0-100 security posture scoring engine."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import asdict, dataclass
+from typing import Any
+
+SENSITIVE_PORTS: dict[int, str] = {
+    21: "FTP",
+    22: "SSH",
+    445: "SMB",
+    3306: "MySQL",
+    3389: "RDP",
+    5432: "PostgreSQL",
+}
+
+SEVERITY_ORDER: dict[str, int] = {
+    "Critical": 0,
+    "High": 1,
+    "Medium": 2,
+    "Low": 3,
+    "Info": 4,
+}
+
+_VERSION_IN_HEADER_RE = re.compile(r"/\d+(?:\.\d+)*|\b\d+\.\d+(?:\.\d+)*\b")
+
+
+@dataclass(frozen=True)
+class Finding:
+    """Single deterministic deduction or informational finding."""
+
+    rule_id: str
+    category: str
+    severity: str
+    points_deducted: int
+    title: str
+    evidence: str
+    remediation: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def compute_grade(score: int) -> str:
+    """Map numeric 0-100 posture score to an A-F letter grade."""
+    if score >= 90:
+        return "A"
+    if score >= 80:
+        return "B"
+    if score >= 70:
+        return "C"
+    if score >= 60:
+        return "D"
+    return "F"
+
+
+def compute_risk_level(score: int) -> str:
+    """Map numeric 0-100 posture score to a qualitative risk level."""
+    if score >= 90:
+        return "Low"
+    if score >= 75:
+        return "Moderate"
+    if score >= 60:
+        return "Elevated"
+    if score >= 40:
+        return "High"
+    return "Critical"
+
+
+def _normalize_headers(headers: dict[str, Any] | None) -> dict[str, str]:
+    if not headers:
+        return {}
+    return {str(k).lower(): str(v) for k, v in headers.items() if v is not None}
+
+
+def _has_csp_frame_ancestors(csp_value: str) -> bool:
+    if not csp_value:
+        return False
+    directives = [part.strip().lower() for part in csp_value.split(";")]
+    return any(d == "frame-ancestors" or d.startswith("frame-ancestors ") for d in directives)
+
+
+def _is_weak_tls_version(tls_version: str | None) -> bool:
+    if not tls_version:
+        return False
+    normalized = tls_version.strip().lower().replace(" ", "")
+    weak_prefixes = ("ssl", "tlsv1.0", "tlsv1.1", "tls1.0", "tls1.1")
+    if normalized in {"tlsv1", "tls1"}:
+        return True
+    return normalized.startswith(weak_prefixes)
+
+
+def _evaluate_tls_and_transport(
+    http_tls: dict[str, Any],
+    headers: dict[str, str],
+    findings: list[Finding],
+) -> None:
+    https_supported = bool(http_tls.get("https_supported", False))
+    if not https_supported:
+        findings.append(
+            Finding(
+                rule_id="TLS_NO_HTTPS",
+                category="TLS & Transport",
+                severity="Critical",
+                points_deducted=25,
+                title="HTTPS is not supported or unreachable",
+                evidence=http_tls.get("tls_error") or "No valid HTTPS endpoint responded on port 443.",
+                remediation="Enable HTTPS with a valid TLS 1.2/1.3 certificate from a trusted CA and redirect all HTTP traffic to HTTPS.",
+            )
+        )
+        return
+
+    cert_status = str(http_tls.get("cert_status", "unknown")).lower()
+    days_until_expiry = http_tls.get("cert_days_remaining")
+    cert_invalid = cert_status in {"expired", "invalid", "hostname_mismatch", "self_signed", "untrusted"} or (
+        isinstance(days_until_expiry, (int, float)) and days_until_expiry < 0
+    )
+    if cert_invalid:
+        findings.append(
+            Finding(
+                rule_id="TLS_INVALID_CERT",
+                category="TLS & Transport",
+                severity="Critical",
+                points_deducted=25,
+                title="Expired or invalid TLS certificate",
+                evidence=f"Certificate status: {cert_status}"
+                + (f" ({days_until_expiry} days remaining)" if days_until_expiry is not None else ""),
+                remediation="Renew or replace the TLS certificate with a valid, trusted certificate matching the target hostname.",
+            )
+        )
+
+    tls_version = http_tls.get("tls_version")
+    if _is_weak_tls_version(tls_version):
+        findings.append(
+            Finding(
+                rule_id="TLS_WEAK_PROTOCOL",
+                category="TLS & Transport",
+                severity="High",
+                points_deducted=15,
+                title=f"Deprecated TLS protocol version negotiated ({tls_version})",
+                evidence=f"Server negotiated {tls_version}, which is below TLS 1.2.",
+                remediation="Disable SSLv3, TLS 1.0, and TLS 1.1 on the server/load balancer and enforce TLS 1.2 and TLS 1.3 only.",
+            )
+        )
+
+    hsts = headers.get("strict-transport-security", "")
+    if not hsts.strip():
+        findings.append(
+            Finding(
+                rule_id="TLS_MISSING_HSTS",
+                category="TLS & Transport",
+                severity="Medium",
+                points_deducted=8,
+                title="Missing Strict-Transport-Security (HSTS) header",
+                evidence="HTTPS response did not include a Strict-Transport-Security header.",
+                remediation="Add 'Strict-Transport-Security: max-age=31536000; includeSubDomains' over HTTPS responses.",
+            )
+        )
+
+
+def _evaluate_whois(whois_data: dict[str, Any], findings: list[Finding]) -> None:
+    if not whois_data:
+        return
+
+    days_left = whois_data.get("days_until_expiration")
+    if isinstance(days_left, (int, float)) and days_left <= 30:
+        findings.append(
+            Finding(
+                rule_id="WHOIS_EXPIRING_SOON",
+                category="Domain & WHOIS Hygiene",
+                severity="High",
+                points_deducted=10,
+                title="Domain registration expiring within 30 days",
+                evidence=f"Domain expires in {int(days_left)} day(s) ({whois_data.get('expiration_date') or 'unknown date'}).",
+                remediation="Renew the domain registration immediately and enable auto-renew with registrar lock.",
+            )
+        )
+
+    dnssec_status = str(whois_data.get("dnssec_status", "unknown")).lower()
+    if dnssec_status in {"unsigned", "disabled", "false", "no"}:
+        findings.append(
+            Finding(
+                rule_id="WHOIS_DNSSEC_UNSIGNED",
+                category="Domain & WHOIS Hygiene",
+                severity="Low",
+                points_deducted=3,
+                title="DNSSEC is unsigned or disabled",
+                evidence=f"DNSSEC status reported as '{whois_data.get('dnssec_status')}'.",
+                remediation="Enable DNSSEC at your DNS provider and publish the DS record at your domain registrar.",
+            )
+        )
+
+
+def _evaluate_headers_and_tech(
+    http_tls: dict[str, Any],
+    headers: dict[str, str],
+    tech_stack: list[dict[str, Any]],
+    findings: list[Finding],
+) -> None:
+    if not http_tls.get("reachable", True) and not headers:
+        return
+
+    csp = headers.get("content-security-policy", "").strip()
+    if not csp:
+        findings.append(
+            Finding(
+                rule_id="HDR_MISSING_CSP",
+                category="Security Headers & Tech Exposure",
+                severity="Medium",
+                points_deducted=8,
+                title="Missing Content-Security-Policy header",
+                evidence="HTTP response did not include a Content-Security-Policy header.",
+                remediation="Define a restrictive Content-Security-Policy (e.g., limiting script-src, object-src, and base-uri).",
+            )
+        )
+
+    xfo = headers.get("x-frame-options", "").strip()
+    if not xfo and not _has_csp_frame_ancestors(csp):
+        findings.append(
+            Finding(
+                rule_id="HDR_MISSING_XFO",
+                category="Security Headers & Tech Exposure",
+                severity="Low",
+                points_deducted=5,
+                title="Missing clickjacking protection (X-Frame-Options / frame-ancestors)",
+                evidence="Neither X-Frame-Options nor CSP frame-ancestors directive was present.",
+                remediation="Set 'X-Frame-Options: DENY' (or SAMEORIGIN) and include 'frame-ancestors' in Content-Security-Policy.",
+            )
+        )
+
+    xcto = headers.get("x-content-type-options", "").strip().lower()
+    if xcto != "nosniff":
+        findings.append(
+            Finding(
+                rule_id="HDR_MISSING_XCTO",
+                category="Security Headers & Tech Exposure",
+                severity="Low",
+                points_deducted=4,
+                title="Missing or misconfigured X-Content-Type-Options header",
+                evidence=f"X-Content-Type-Options was '{headers.get('x-content-type-options', 'missing')}' instead of 'nosniff'.",
+                remediation="Set 'X-Content-Type-Options: nosniff' on all HTTP responses.",
+            )
+        )
+
+    referrer_policy = headers.get("referrer-policy", "").strip()
+    if not referrer_policy:
+        findings.append(
+            Finding(
+                rule_id="HDR_MISSING_REFERRER_POLICY",
+                category="Security Headers & Tech Exposure",
+                severity="Low",
+                points_deducted=3,
+                title="Missing Referrer-Policy header",
+                evidence="HTTP response did not include a Referrer-Policy header.",
+                remediation="Set 'Referrer-Policy: strict-origin-when-cross-origin' or stricter.",
+            )
+        )
+
+    disclosure_evidence: list[str] = []
+    server_hdr = headers.get("server", "").strip()
+    if server_hdr and _VERSION_IN_HEADER_RE.search(server_hdr):
+        disclosure_evidence.append(f"Server: {server_hdr}")
+
+    for hdr_name in ("x-powered-by", "x-aspnet-version", "x-generator"):
+        val = headers.get(hdr_name, "").strip()
+        if val:
+            disclosure_evidence.append(f"{hdr_name}: {val}")
+
+    for tech in tech_stack:
+        version = str(tech.get("version") or "").strip()
+        category = str(tech.get("category") or "")
+        name = str(tech.get("name") or "")
+        if version and category in {"Web Server", "CMS", "Backend"}:
+            disclosure_evidence.append(f"{name} {version} ({category})")
+
+    if disclosure_evidence:
+        unique_evidence = list(dict.fromkeys(disclosure_evidence))
+        findings.append(
+            Finding(
+                rule_id="TECH_VERSION_DISCLOSURE",
+                category="Security Headers & Tech Exposure",
+                severity="Low",
+                points_deducted=4,
+                title="Verbose server, backend, or CMS version disclosure",
+                evidence="; ".join(unique_evidence[:5]),
+                remediation="Strip version numbers from Server headers, remove X-Powered-By/X-Generator headers, and disable CMS version meta tags.",
+            )
+        )
+
+
+def _evaluate_cookies(passive_checks: dict[str, Any], findings: list[Finding]) -> None:
+    cookies = passive_checks.get("cookies") or []
+    missing_secure: list[str] = []
+    missing_httponly: list[str] = []
+
+    for cookie in cookies:
+        if not cookie.get("is_session_cookie"):
+            continue
+        name = str(cookie.get("name") or "unnamed")
+        if not cookie.get("secure", False):
+            missing_secure.append(name)
+        if not cookie.get("httponly", False):
+            missing_httponly.append(name)
+
+    if missing_secure:
+        findings.append(
+            Finding(
+                rule_id="COOKIE_MISSING_SECURE",
+                category="Cookies",
+                severity="Medium",
+                points_deducted=6,
+                title="Session/auth cookie missing Secure flag",
+                evidence=f"Cookies without Secure attribute: {', '.join(missing_secure)}",
+                remediation="Add the 'Secure' attribute to all session and authentication cookies so they are only sent over HTTPS.",
+            )
+        )
+
+    if missing_httponly:
+        findings.append(
+            Finding(
+                rule_id="COOKIE_MISSING_HTTPONLY",
+                category="Cookies",
+                severity="Medium",
+                points_deducted=6,
+                title="Session/auth cookie missing HttpOnly flag",
+                evidence=f"Cookies without HttpOnly attribute: {', '.join(missing_httponly)}",
+                remediation="Add the 'HttpOnly' attribute to session and authentication cookies to prevent client-side script access.",
+            )
+        )
+
+
+def _evaluate_exposed_paths(passive_checks: dict[str, Any], findings: list[Finding]) -> None:
+    exposed_paths = passive_checks.get("exposed_paths") or []
+    for item in exposed_paths:
+        if not item.get("exposed"):
+            continue
+        path = str(item.get("path") or "unknown")
+        status_code = item.get("status_code")
+        sig = item.get("signature_matched") or "sensitive content signature"
+        safe_id = re.sub(r"[^A-Z0-9]+", "_", path.upper()).strip("_") or "PATH"
+        findings.append(
+            Finding(
+                rule_id=f"EXPOSED_PATH_{safe_id}",
+                category="Exposed Paths & Ports",
+                severity="Critical",
+                points_deducted=25,
+                title=f"Publicly accessible sensitive path: {path}",
+                evidence=f"GET/HEAD {path} returned HTTP {status_code} matching {sig}.",
+                remediation=f"Immediately restrict public web access to {path}, remove sensitive artifacts from web root, and rotate any potentially exposed credentials.",
+            )
+        )
+
+
+def _evaluate_open_ports(port_results: list[dict[str, Any]], findings: list[Finding]) -> None:
+    seen_ports: set[int] = set()
+    for entry in port_results:
+        if str(entry.get("state", "open")).lower() != "open":
+            continue
+        try:
+            port = int(entry["port"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if port not in SENSITIVE_PORTS or port in seen_ports:
+            continue
+        seen_ports.add(port)
+        service = entry.get("service") or SENSITIVE_PORTS[port]
+        banner = str(entry.get("banner") or "").strip()
+        evidence = f"TCP port {port} ({service}) accepted external connections."
+        if banner:
+            evidence += f" Banner: {banner[:100]}"
+        findings.append(
+            Finding(
+                rule_id=f"PORT_SENSITIVE_{port}",
+                category="Exposed Paths & Ports",
+                severity="High",
+                points_deducted=10,
+                title=f"Administrative/database port {port} ({service}) exposed externally",
+                evidence=evidence,
+                remediation=f"Restrict external firewall/security-group access to TCP port {port} ({service}) using an allowlist or VPN/bastion host.",
+            )
+        )
+
+
+def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
+    """Evaluate collected scan artifacts and return deterministic score, grade, and findings."""
+    findings: list[Finding] = []
+
+    http_tls = scan_data.get("http_tls") or {}
+    whois_data = scan_data.get("whois") or {}
+    tech_stack = scan_data.get("tech_stack") or []
+    passive_checks = scan_data.get("passive_checks") or {}
+    open_ports = scan_data.get("open_ports") or []
+
+    headers = _normalize_headers(http_tls.get("security_headers_raw") or http_tls.get("headers"))
+
+    _evaluate_tls_and_transport(http_tls, headers, findings)
+    _evaluate_whois(whois_data, findings)
+    _evaluate_headers_and_tech(http_tls, headers, tech_stack, findings)
+    _evaluate_cookies(passive_checks, findings)
+    _evaluate_exposed_paths(passive_checks, findings)
+    _evaluate_open_ports(open_ports, findings)
+
+    findings.sort(key=lambda f: (SEVERITY_ORDER.get(f.severity, 99), -f.points_deducted, f.rule_id))
+
+    total_deductions = sum(f.points_deducted for f in findings)
+    posture_score = max(0, min(100, 100 - total_deductions))
+    exposure_risk_score = 100 - posture_score
+
+    severity_counts: dict[str, int] = {sev: 0 for sev in SEVERITY_ORDER}
+    for f in findings:
+        severity_counts[f.severity] = severity_counts.get(f.severity, 0) + 1
+
+    return {
+        "posture_score": posture_score,
+        "exposure_risk_score": exposure_risk_score,
+        "grade": compute_grade(posture_score),
+        "risk_level": compute_risk_level(posture_score),
+        "total_deductions": total_deductions,
+        "findings_count": len(findings),
+        "severity_counts": severity_counts,
+        "findings": [f.to_dict() for f in findings],
+    }

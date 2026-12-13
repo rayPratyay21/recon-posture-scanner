@@ -1,0 +1,199 @@
+"""Scan orchestrator enforcing authorization, concurrency limits, scoring, and persistence."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from typing import Any
+
+from scanner import (
+    MAX_WORKERS,
+    TIMEOUT_SECONDS,
+    AuthorizationRequiredError,
+    normalize_target,
+)
+from scanner.db import save_scan
+from scanner.dns_recon import collect_dns_recon
+from scanner.http_tls import inspect_http_and_tls
+from scanner.passive_checks import run_passive_checks
+from scanner.port_check import check_common_ports
+from scanner.scorer import score_posture
+from scanner.tech_fingerprint import fingerprint_target
+from scanner.whois_recon import collect_whois
+
+
+def run_scan(
+    raw_target: str,
+    authorized: bool = False,
+    save_to_db: bool = True,
+    db_path: str | None = None,
+    timeout: float = TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Execute a complete passive posture & recon scan on an explicitly authorized target."""
+    if not authorized:
+        raise AuthorizationRequiredError(
+            "Explicit authorization confirmation is required before running any scan "
+            "(pass --authorized on CLI or check the authorization box in the dashboard)."
+        )
+
+    target_info = normalize_target(raw_target)
+    hostname = target_info["hostname"]
+    domain = target_info["domain"]
+    is_ip = target_info["is_ip"]
+
+    with ThreadPoolExecutor(max_workers=min(4, MAX_WORKERS)) as pool:
+        dns_future = pool.submit(collect_dns_recon, hostname, domain, is_ip, timeout)
+        whois_future = pool.submit(collect_whois, domain, is_ip, timeout)
+        http_future = pool.submit(inspect_http_and_tls, target_info, timeout)
+        port_future = pool.submit(check_common_ports, hostname, timeout)
+
+        dns_result = dns_future.result()
+        whois_result = whois_future.result()
+        http_tls_result = http_future.result()
+        port_result = port_future.result()
+
+    tech_stack = fingerprint_target(
+        headers=http_tls_result.get("headers"),
+        html=http_tls_result.get("html_snippet") or "",
+        cookies=http_tls_result.get("set_cookies") or [],
+    )
+
+    passive_checks = run_passive_checks(
+        base_url=target_info["base_url"],
+        http_tls_result=http_tls_result,
+        timeout=timeout,
+    )
+
+    # Discard large HTML snippet before scoring/storage while keeping all parsed signals
+    http_tls_clean = {k: v for k, v in http_tls_result.items() if k != "html_snippet"}
+
+    score_payload = score_posture(
+        {
+            "http_tls": http_tls_clean,
+            "whois": whois_result,
+            "tech_stack": tech_stack,
+            "passive_checks": passive_checks,
+            "open_ports": port_result.get("open_ports") or [],
+        }
+    )
+
+    errors: list[str] = []
+    errors.extend(dns_result.get("errors") or [])
+    if whois_result.get("error"):
+        errors.append(str(whois_result["error"]))
+    if http_tls_clean.get("http_error"):
+        errors.append(f"HTTP: {http_tls_clean['http_error']}")
+    errors.extend(port_result.get("errors") or [])
+
+    scan_result: dict[str, Any] = {
+        "scan_id": None,
+        "target": target_info["base_url"],
+        "hostname": hostname,
+        "domain": domain,
+        "scanned_at": datetime.now(timezone.utc).isoformat(),
+        "dns": {
+            "records": dns_result.get("records") or {},
+            "subdomains": dns_result.get("subdomains") or [],
+        },
+        "whois": whois_result,
+        "tech_stack": tech_stack,
+        "http_tls": http_tls_clean,
+        "open_ports": port_result.get("open_ports") or [],
+        "passive_checks": passive_checks,
+        "score": score_payload,
+        "errors": errors,
+    }
+
+    if save_to_db:
+        scan_result["scan_id"] = save_scan(scan_result, db_path=db_path)
+
+    return scan_result
+
+
+def render_markdown_report(scan_result: dict[str, Any]) -> str:
+    """Format a scan result dictionary into a clean Markdown security posture report."""
+    score = scan_result.get("score") or {}
+    whois_info = scan_result.get("whois") or {}
+    http_tls = scan_result.get("http_tls") or {}
+    dns = scan_result.get("dns") or {}
+    subdomains = dns.get("subdomains") or []
+    open_ports = scan_result.get("open_ports") or []
+    tech_stack = scan_result.get("tech_stack") or []
+    findings = score.get("findings") or []
+
+    lines: list[str] = [
+        f"# Security Posture Report: {scan_result.get('hostname', scan_result.get('target'))}",
+        "",
+        f"- **Target:** {scan_result.get('target')}",
+        f"- **Scanned At (UTC):** {scan_result.get('scanned_at')}",
+        f"- **Security Posture Score:** {score.get('posture_score')}/100 (Grade **{score.get('grade')}**, Risk: **{score.get('risk_level')}**)",
+        f"- **Exposure Risk Score:** {score.get('exposure_risk_score')}/100",
+        "",
+        "## Summary Metrics",
+        f"- Findings: {score.get('findings_count', len(findings))}",
+        f"- Subdomains Discovered (crt.sh): {len(subdomains)}",
+        f"- Open Common Ports: {len(open_ports)}",
+        f"- Detected Technologies: {len(tech_stack)}",
+        "",
+        "## Findings & Remediation",
+    ]
+
+    if not findings:
+        lines.append("No posture deductions recorded.")
+    else:
+        for f in findings:
+            lines.extend(
+                [
+                    f"### [{f['severity']}] {f['title']} (-{f['points_deducted']} pts)",
+                    f"- **Rule:** `{f['rule_id']}` ({f['category']})",
+                    f"- **Evidence:** {f['evidence']}",
+                    f"- **Remediation:** {f['remediation']}",
+                    "",
+                ]
+            )
+
+    lines.extend(
+        [
+            "## TLS & Transport",
+            f"- HTTPS Supported: {http_tls.get('https_supported')}",
+            f"- TLS Version: {http_tls.get('tls_version') or 'N/A'}",
+            f"- Cipher Suite: {http_tls.get('cipher_suite') or 'N/A'}",
+            f"- Certificate Status: {http_tls.get('cert_status')} (Valid until: {http_tls.get('cert_valid_until') or 'N/A'})",
+            f"- HTTP -> HTTPS Redirect: {http_tls.get('http_redirects_to_https')}",
+            "",
+            "## Domain WHOIS",
+            f"- Registrar: {whois_info.get('registrar') or 'N/A'}",
+            f"- Creation Date: {whois_info.get('creation_date') or 'N/A'}",
+            f"- Expiration Date: {whois_info.get('expiration_date') or 'N/A'} (Days remaining: {whois_info.get('days_until_expiration')})",
+            f"- DNSSEC Status: {whois_info.get('dnssec_status') or 'unknown'}",
+            "",
+            "## Detected Technologies",
+        ]
+    )
+
+    if not tech_stack:
+        lines.append("- None detected passively.")
+    else:
+        for t in tech_stack:
+            ver = f" {t['version']}" if t.get("version") else ""
+            lines.append(f"- **{t['category']}**: {t['name']}{ver} ({t.get('evidence', '')})")
+
+    lines.extend(["", "## Open Ports"])
+    if not open_ports:
+        lines.append("- No common checked ports observed open.")
+    else:
+        for p in open_ports:
+            sens = " [SENSITIVE]" if p.get("is_sensitive") else ""
+            banner = f" — `{p['banner']}`" if p.get("banner") else ""
+            lines.append(f"- Port {p['port']}/{p['service']}{sens}{banner}")
+
+    lines.extend(["", "## Subdomains (crt.sh)"])
+    if not subdomains:
+        lines.append("- None found.")
+    else:
+        for sub in subdomains[:100]:
+            lines.append(f"- {sub}")
+        if len(subdomains) > 100:
+            lines.append(f"- ... and {len(subdomains) - 100} more")
+
+    return "\n".join(lines) + "\n"

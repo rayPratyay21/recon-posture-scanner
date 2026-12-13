@@ -1,0 +1,173 @@
+"""Standalone CLI runner for the Authorized Website Security Posture & Recon Scanner."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+from scanner import AuthorizationRequiredError, InvalidTargetError
+from scanner.runner import render_markdown_report, run_scan
+
+
+def _print_terminal_summary(result: dict[str, Any]) -> None:
+    score = result["score"]
+    whois_info = result.get("whois") or {}
+    http_tls = result.get("http_tls") or {}
+    dns = result.get("dns") or {}
+    open_ports = result.get("open_ports") or []
+    tech_stack = result.get("tech_stack") or []
+    findings = score.get("findings") or []
+
+    print("=" * 72)
+    print(f" AUTHORIZED SECURITY POSTURE REPORT: {result['hostname']}")
+    print("=" * 72)
+    print(f" Target URL          : {result['target']}")
+    print(f" Scan ID (SQLite)    : {result.get('scan_id') or 'not saved'}")
+    print(f" Scanned At (UTC)    : {result['scanned_at']}")
+    print(
+        f" Security Score      : {score['posture_score']}/100 "
+        f"(Grade {score['grade']} | Risk: {score['risk_level']} | Exposure: {score['exposure_risk_score']}/100)"
+    )
+    print(
+        f" Summary Counts      : {score['findings_count']} findings | "
+        f"{len(dns.get('subdomains') or [])} subdomains | "
+        f"{len(open_ports)} open ports | {len(tech_stack)} technologies"
+    )
+    print("-" * 72)
+    print(
+        f" TLS / HTTPS         : https={http_tls.get('https_supported')} | "
+        f"version={http_tls.get('tls_version') or 'N/A'} | "
+        f"cert={http_tls.get('cert_status')} | "
+        f"http->https={http_tls.get('http_redirects_to_https')}"
+    )
+    print(
+        f" Domain WHOIS        : registrar={whois_info.get('registrar') or 'N/A'} | "
+        f"expires={whois_info.get('expiration_date') or 'N/A'} "
+        f"(days={whois_info.get('days_until_expiration')}) | "
+        f"dnssec={whois_info.get('dnssec_status') or 'unknown'}"
+    )
+    if tech_stack:
+        tech_labels = [
+            f"{t['name']}" + (f" {t['version']}" if t.get("version") else "")
+            for t in tech_stack
+        ]
+        print(f" Technologies        : {', '.join(tech_labels)}")
+    if open_ports:
+        port_labels = [
+            f"{p['port']}/{p['service']}" + (" [SENSITIVE]" if p.get("is_sensitive") else "")
+            for p in open_ports
+        ]
+        print(f" Open Ports          : {', '.join(port_labels)}")
+
+    print("-" * 72)
+    print(" FINDINGS & DEDUCTIONS:")
+    if not findings:
+        print("  [OK] No security posture deductions recorded.")
+    else:
+        for idx, item in enumerate(findings, start=1):
+            print(
+                f"  {idx}. [{item['severity'].upper()}] {item['title']} "
+                f"(-{item['points_deducted']} pts) [{item['rule_id']}]"
+            )
+            print(f"     Evidence    : {item['evidence']}")
+            print(f"     Remediation : {item['remediation']}")
+
+    if result.get("errors"):
+        print("-" * 72)
+        print(" COLLECTOR NOTES / NON-FATAL WARNINGS:")
+        for err in result["errors"]:
+            print(f"  - {err}")
+    print("=" * 72)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Authorized Website Security Posture & Recon Scanner "
+            "(strictly passive recon & defensive configuration audit)."
+        )
+    )
+    parser.add_argument(
+        "target",
+        help="Authorized target domain or URL (e.g., example.com or https://example.com)",
+    )
+    parser.add_argument(
+        "--authorized",
+        action="store_true",
+        help="Required confirmation that you have explicit authorization to audit this target.",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("summary", "json", "markdown"),
+        default="summary",
+        help="Output format written to stdout (default: summary).",
+    )
+    parser.add_argument(
+        "-o",
+        "--out",
+        help="Optional output file path. Uses JSON if ending in .json, Markdown if .md, else matches --format.",
+    )
+    parser.add_argument(
+        "--db",
+        default=None,
+        help="Optional SQLite database file path (default: posture_scans.db).",
+    )
+    parser.add_argument(
+        "--no-save",
+        action="store_true",
+        help="Run scan without persisting results to SQLite.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if not args.authorized:
+        print(
+            "Error: Refusing to scan without explicit authorization.\n"
+            "Pass --authorized to confirm you own or have written permission to audit this target.",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        result = run_scan(
+            raw_target=args.target,
+            authorized=True,
+            save_to_db=not args.no_save,
+            db_path=args.db,
+        )
+    except (AuthorizationRequiredError, InvalidTargetError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001
+        print(f"Scan failed unexpectedly: {exc}", file=sys.stderr)
+        return 1
+
+    if args.format == "json":
+        print(json.dumps(result, indent=2))
+    elif args.format == "markdown":
+        print(render_markdown_report(result))
+    else:
+        _print_terminal_summary(result)
+
+    if args.out:
+        out_path = Path(args.out)
+        suffix = out_path.suffix.lower()
+        if suffix == ".json" or (suffix != ".md" and args.format == "json"):
+            content = json.dumps(result, indent=2) + "\n"
+        else:
+            content = render_markdown_report(result)
+        out_path.write_text(content, encoding="utf-8")
+        print(f"Saved report to {out_path}", file=sys.stderr)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
