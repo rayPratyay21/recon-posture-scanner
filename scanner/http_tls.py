@@ -9,7 +9,7 @@ from typing import Any
 
 import requests
 
-from scanner import TIMEOUT_SECONDS, USER_AGENT
+from scanner import HTTP_TIMEOUT_SECONDS, USER_AGENT, detect_waf_or_rate_limit
 
 SECURITY_HEADER_NAMES: tuple[str, ...] = (
     "Strict-Transport-Security",
@@ -108,7 +108,7 @@ def _peek_unverified_cert(hostname: str, port: int, timeout: float) -> dict[str,
         return {}
 
 
-def inspect_tls(hostname: str, port: int = 443, timeout: float = TIMEOUT_SECONDS) -> dict[str, Any]:
+def inspect_tls(hostname: str, port: int = 443, timeout: float = HTTP_TIMEOUT_SECONDS) -> dict[str, Any]:
     """Perform a passive TLS handshake and extract protocol, cipher, and certificate status."""
     ctx = ssl.create_default_context()
     try:
@@ -158,7 +158,7 @@ def _extract_set_cookies(resp: requests.Response) -> list[str]:
     return [header_val] if header_val else []
 
 
-def _check_http_redirect(hostname: str, timeout: float = TIMEOUT_SECONDS) -> dict[str, Any]:
+def _check_http_redirect(hostname: str, timeout: float = HTTP_TIMEOUT_SECONDS) -> dict[str, Any]:
     url = f"http://{hostname}/"
     try:
         resp = requests.get(
@@ -171,11 +171,13 @@ def _check_http_redirect(hostname: str, timeout: float = TIMEOUT_SECONDS) -> dic
         redirects_to_https = bool(
             300 <= resp.status_code < 400 and location and location.lower().startswith("https://")
         )
+        waf_signals = detect_waf_or_rate_limit(resp.status_code, dict(resp.headers))
         return {
             "http_reachable": True,
             "http_status_code": resp.status_code,
             "http_redirect_location": location,
             "http_redirects_to_https": redirects_to_https,
+            "http_waf_signals": waf_signals,
         }
     except requests.RequestException as exc:
         return {
@@ -184,12 +186,13 @@ def _check_http_redirect(hostname: str, timeout: float = TIMEOUT_SECONDS) -> dic
             "http_redirect_location": None,
             "http_redirects_to_https": False,
             "http_redirect_error": str(exc),
+            "http_waf_signals": [],
         }
 
 
 def inspect_http_and_tls(
     target_info: dict[str, Any],
-    timeout: float = TIMEOUT_SECONDS,
+    timeout: float = HTTP_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Inspect TLS certificate, HTTP->HTTPS redirect, headers, and bounded response HTML."""
     hostname = target_info["hostname"]
@@ -261,6 +264,16 @@ def inspect_http_and_tls(
         if lower_headers.get(name.lower())
     }
 
+    redirect_waf_signals = redirect_info.pop("http_waf_signals", [])
+    primary_waf_signals = detect_waf_or_rate_limit(status_code, headers_dict)
+    waf_signals = list(dict.fromkeys([*primary_waf_signals, *redirect_waf_signals]))
+    notes: list[str] = []
+    if waf_signals:
+        notes.append(
+            f"HTTP/TLS: Detected {', '.join(waf_signals)}; "
+            "responses may come from a WAF/CDN rather than the origin server."
+        )
+
     return {
         "reachable": reachable,
         "final_url": final_url,
@@ -271,6 +284,9 @@ def inspect_http_and_tls(
         "server_banners": server_banners,
         "set_cookies": set_cookies,
         "html_snippet": html_body,
+        "waf_detected": bool(waf_signals),
+        "waf_signals": waf_signals,
+        "notes": notes,
         **tls_info,
         **redirect_info,
     }

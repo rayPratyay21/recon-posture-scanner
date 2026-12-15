@@ -7,7 +7,10 @@ from datetime import datetime, timezone
 from typing import Any
 
 from scanner import (
+    DNS_QUERY_LIFETIME,
+    HTTP_TIMEOUT_SECONDS,
     MAX_WORKERS,
+    PORT_TIMEOUT_SECONDS,
     TIMEOUT_SECONDS,
     AuthorizationRequiredError,
     normalize_target,
@@ -27,7 +30,7 @@ def run_scan(
     authorized: bool = False,
     save_to_db: bool = True,
     db_path: str | None = None,
-    timeout: float = TIMEOUT_SECONDS,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     """Execute a complete passive posture & recon scan on an explicitly authorized target."""
     if not authorized:
@@ -36,16 +39,22 @@ def run_scan(
             "(pass --authorized on CLI or check the authorization box in the dashboard)."
         )
 
+    http_timeout = HTTP_TIMEOUT_SECONDS if timeout is None else timeout
+    crt_timeout = HTTP_TIMEOUT_SECONDS if timeout is None else timeout
+    dns_lifetime = DNS_QUERY_LIFETIME if timeout is None else min(timeout, DNS_QUERY_LIFETIME)
+    whois_timeout = TIMEOUT_SECONDS if timeout is None else timeout
+    port_timeout = PORT_TIMEOUT_SECONDS if timeout is None else min(timeout, PORT_TIMEOUT_SECONDS)
+
     target_info = normalize_target(raw_target)
     hostname = target_info["hostname"]
     domain = target_info["domain"]
     is_ip = target_info["is_ip"]
 
     with ThreadPoolExecutor(max_workers=min(4, MAX_WORKERS)) as pool:
-        dns_future = pool.submit(collect_dns_recon, hostname, domain, is_ip, timeout)
-        whois_future = pool.submit(collect_whois, domain, is_ip, timeout)
-        http_future = pool.submit(inspect_http_and_tls, target_info, timeout)
-        port_future = pool.submit(check_common_ports, hostname, timeout)
+        dns_future = pool.submit(collect_dns_recon, hostname, domain, is_ip, dns_lifetime, crt_timeout)
+        whois_future = pool.submit(collect_whois, domain, is_ip, whois_timeout)
+        http_future = pool.submit(inspect_http_and_tls, target_info, http_timeout)
+        port_future = pool.submit(check_common_ports, hostname, port_timeout)
 
         dns_result = dns_future.result()
         whois_result = whois_future.result()
@@ -61,7 +70,7 @@ def run_scan(
     passive_checks = run_passive_checks(
         base_url=target_info["base_url"],
         http_tls_result=http_tls_result,
-        timeout=timeout,
+        timeout=http_timeout,
     )
 
     # Discard large HTML snippet before scoring/storage while keeping all parsed signals
@@ -83,7 +92,10 @@ def run_scan(
         errors.append(str(whois_result["error"]))
     if http_tls_clean.get("http_error"):
         errors.append(f"HTTP: {http_tls_clean['http_error']}")
+    errors.extend(http_tls_clean.get("notes") or [])
+    errors.extend(passive_checks.get("notes") or [])
     errors.extend(port_result.get("errors") or [])
+    errors = list(dict.fromkeys(errors))
 
     scan_result: dict[str, Any] = {
         "scan_id": None,

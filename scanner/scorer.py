@@ -335,6 +335,9 @@ def _evaluate_exposed_paths(passive_checks: dict[str, Any], findings: list[Findi
     for item in exposed_paths:
         if not item.get("exposed"):
             continue
+        status_code = item.get("status_code")
+        if status_code in {403, 429}:
+            continue
         path = str(item.get("path") or "unknown")
         status_code = item.get("status_code")
         sig = item.get("signature_matched") or "sensitive content signature"

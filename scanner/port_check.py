@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import socket
 from typing import Any
 
-from scanner import MAX_WORKERS, TIMEOUT_SECONDS
+from scanner import MAX_WORKERS, PORT_TIMEOUT_SECONDS
 from scanner.scorer import SENSITIVE_PORTS
 
 COMMON_PORTS: dict[int, str] = {
@@ -59,7 +59,7 @@ def _probe_single_port(hostname: str, port: int, timeout: float) -> dict[str, An
         return None
 
 
-def check_common_ports(hostname: str, timeout: float = TIMEOUT_SECONDS) -> dict[str, Any]:
+def check_common_ports(hostname: str, timeout: float = PORT_TIMEOUT_SECONDS) -> dict[str, Any]:
     """Check the 14 bounded common service ports concurrently (max 10 workers)."""
     open_ports: list[dict[str, Any]] = []
     errors: list[str] = []

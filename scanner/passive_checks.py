@@ -8,7 +8,7 @@ from urllib.parse import urljoin
 
 import requests
 
-from scanner import TIMEOUT_SECONDS, USER_AGENT
+from scanner import HTTP_TIMEOUT_SECONDS, USER_AGENT, detect_waf_or_rate_limit
 
 _SESSION_COOKIE_RE = re.compile(
     r"(?:sess|session|sid|auth|token|jwt|phpsessid|jsessionid|asp\.net_sessionid|connect\.sid|laravel_session|_rails_session)",
@@ -116,11 +116,17 @@ def verify_sensitive_signature(
     return False, None
 
 
-def _safe_fetch_bounded(url: str, verify_ssl: bool, timeout: float, max_bytes: int = 8192) -> tuple[int | None, str, str, str | None]:
+def _safe_fetch_bounded(
+    url: str,
+    verify_ssl: bool,
+    timeout: float,
+    max_bytes: int = 8192,
+) -> tuple[int | None, str, dict[str, str], str, str | None]:
     headers = {"User-Agent": USER_AGENT}
     try:
         resp = requests.get(url, headers=headers, timeout=timeout, allow_redirects=False, stream=True, verify=verify_ssl)
         status = resp.status_code
+        resp_headers = dict(resp.headers)
         ct = resp.headers.get("Content-Type", "")
         chunks: list[bytes] = []
         read_len = 0
@@ -134,23 +140,26 @@ def _safe_fetch_bounded(url: str, verify_ssl: bool, timeout: float, max_bytes: i
             read_len += len(chunks[-1])
         resp.close()
         text = b"".join(chunks).decode(resp.encoding or "utf-8", errors="replace")
-        return status, ct, text, None
+        return status, ct, resp_headers, text, None
     except requests.RequestException as exc:
-        return None, "", "", str(exc)
+        return None, "", {}, "", str(exc)
 
 
 def _check_exposed_path(base_url: str, path: str, verify_ssl: bool, timeout: float) -> dict[str, Any]:
     url = urljoin(base_url.rstrip("/") + "/", path.lstrip("/"))
     headers = {"User-Agent": USER_AGENT}
+    waf_signals: list[str] = []
     try:
         head_resp = requests.head(url, headers=headers, timeout=timeout, allow_redirects=False, verify=verify_ssl)
         status = head_resp.status_code
+        waf_signals.extend(detect_waf_or_rate_limit(status, dict(head_resp.headers)))
         if status not in {200, 405}:
             return {
                 "path": path,
                 "status_code": status,
                 "exposed": False,
                 "signature_matched": None,
+                "waf_signals": list(dict.fromkeys(waf_signals)),
             }
     except requests.RequestException as exc:
         return {
@@ -159,9 +168,18 @@ def _check_exposed_path(base_url: str, path: str, verify_ssl: bool, timeout: flo
             "exposed": False,
             "signature_matched": None,
             "error": str(exc),
+            "waf_signals": [],
         }
 
-    get_status, content_type, snippet, err = _safe_fetch_bounded(url, verify_ssl=verify_ssl, timeout=timeout, max_bytes=512)
+    get_status, content_type, get_headers, snippet, err = _safe_fetch_bounded(
+        url,
+        verify_ssl=verify_ssl,
+        timeout=timeout,
+        max_bytes=512,
+    )
+    waf_signals.extend(detect_waf_or_rate_limit(get_status, get_headers))
+    unique_waf_signals = list(dict.fromkeys(waf_signals))
+
     if err or get_status is None:
         return {
             "path": path,
@@ -169,6 +187,16 @@ def _check_exposed_path(base_url: str, path: str, verify_ssl: bool, timeout: flo
             "exposed": False,
             "signature_matched": None,
             "error": err,
+            "waf_signals": unique_waf_signals,
+        }
+
+    if get_status in {403, 429}:
+        return {
+            "path": path,
+            "status_code": get_status,
+            "exposed": False,
+            "signature_matched": None,
+            "waf_signals": unique_waf_signals,
         }
 
     exposed, sig = verify_sensitive_signature(path, get_status, content_type, snippet)
@@ -177,13 +205,14 @@ def _check_exposed_path(base_url: str, path: str, verify_ssl: bool, timeout: flo
         "status_code": get_status,
         "exposed": exposed,
         "signature_matched": sig,
+        "waf_signals": unique_waf_signals,
     }
 
 
 def run_passive_checks(
     base_url: str,
     http_tls_result: dict[str, Any],
-    timeout: float = TIMEOUT_SECONDS,
+    timeout: float = HTTP_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Run read-only posture checks on the target using safe bounded requests."""
     final_url = str(http_tls_result.get("final_url") or base_url)
@@ -201,10 +230,20 @@ def run_passive_checks(
             "exposed_paths": [],
             "mixed_content": mixed_content,
             "cookies": cookies,
+            "waf_detected": False,
+            "waf_signals": [],
+            "notes": [],
         }
 
+    waf_signals: list[str] = []
+    affected_paths: list[str] = []
+
     robots_url = urljoin(final_url, "/robots.txt")
-    r_status, _, r_text, _ = _safe_fetch_bounded(robots_url, verify_ssl=verify_ssl, timeout=timeout)
+    r_status, _, r_headers, r_text, _ = _safe_fetch_bounded(robots_url, verify_ssl=verify_ssl, timeout=timeout)
+    r_waf = detect_waf_or_rate_limit(r_status, r_headers)
+    if r_waf:
+        waf_signals.extend(r_waf)
+        affected_paths.append("/robots.txt")
     robots_present = r_status == 200 and "<html" not in r_text.lower()
     disallow_count = sum(1 for line in r_text.splitlines() if line.strip().lower().startswith("disallow:")) if robots_present else 0
 
@@ -213,8 +252,12 @@ def run_passive_checks(
     sec_url_found: str | None = None
     for sec_path in ("/.well-known/security.txt", "/security.txt"):
         candidate = urljoin(final_url, sec_path)
-        s_status, s_ct, s_text, _ = _safe_fetch_bounded(candidate, verify_ssl=verify_ssl, timeout=timeout)
+        s_status, s_ct, s_headers, s_text, _ = _safe_fetch_bounded(candidate, verify_ssl=verify_ssl, timeout=timeout)
         sec_status = s_status
+        s_waf = detect_waf_or_rate_limit(s_status, s_headers)
+        if s_waf:
+            waf_signals.extend(s_waf)
+            affected_paths.append(sec_path)
         if s_status == 200 and "text/html" not in s_ct.lower() and "contact:" in s_text.lower():
             sec_present = True
             sec_url_found = sec_path
@@ -224,6 +267,21 @@ def run_passive_checks(
         _check_exposed_path(final_url, path, verify_ssl=verify_ssl, timeout=timeout)
         for path in SENSITIVE_PATH_TARGETS
     ]
+    for item in exposed_paths:
+        item_waf = item.get("waf_signals") or []
+        if item_waf:
+            waf_signals.extend(item_waf)
+            affected_paths.append(str(item.get("path")))
+
+    unique_signals = list(dict.fromkeys(waf_signals))
+    unique_paths = list(dict.fromkeys(affected_paths))
+    notes: list[str] = []
+    if unique_signals:
+        paths_text = f" on {', '.join(unique_paths)}" if unique_paths else ""
+        notes.append(
+            f"Passive checks: Detected {', '.join(unique_signals)}{paths_text}; "
+            "responses may come from a WAF/CDN rather than the origin server."
+        )
 
     return {
         "robots_txt": {
@@ -239,4 +297,7 @@ def run_passive_checks(
         "exposed_paths": exposed_paths,
         "mixed_content": mixed_content,
         "cookies": cookies,
+        "waf_detected": bool(unique_signals),
+        "waf_signals": unique_signals,
+        "notes": notes,
     }

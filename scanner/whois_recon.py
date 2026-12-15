@@ -11,7 +11,8 @@ import dns.exception
 import dns.resolver
 import whois
 
-from scanner import TIMEOUT_SECONDS
+from scanner import DNS_QUERY_LIFETIME, DNS_QUERY_TIMEOUT, TIMEOUT_SECONDS
+from scanner.dns_recon import create_public_resolver
 
 
 def _coerce_datetime(value: Any) -> datetime | None:
@@ -79,9 +80,9 @@ def _normalize_dnssec(raw_dnssec: Any, dnssec_dns_check: str | None) -> str:
 
 
 def _check_dnssec_via_dns(domain: str, timeout: float = TIMEOUT_SECONDS) -> str:
-    resolver = dns.resolver.Resolver()
-    resolver.timeout = timeout
-    resolver.lifetime = timeout
+    lifetime = min(DNS_QUERY_LIFETIME, timeout) if timeout > 0 else DNS_QUERY_LIFETIME
+    query_timeout = min(DNS_QUERY_TIMEOUT, lifetime)
+    resolver = create_public_resolver(timeout=query_timeout, lifetime=lifetime)
     try:
         ds_answers = resolver.resolve(domain, "DS")
         if len(ds_answers) > 0:
@@ -183,7 +184,7 @@ def collect_whois(domain: str, is_ip: bool = False, timeout: float = TIMEOUT_SEC
             "domain_age_days": None,
             "nameservers": [],
             "dnssec_status": dnssec_dns_check,
-            "error": "WHOIS lookup timed out (3s limit).",
+            "error": f"WHOIS lookup timed out ({timeout:g}s limit).",
         }
     except Exception as exc:  # noqa: BLE001 - handle rate limits, redacted/unsupported TLDs
         return {

@@ -9,15 +9,55 @@ import dns.exception
 import dns.resolver
 import requests
 
-from scanner import MAX_WORKERS, TIMEOUT_SECONDS, USER_AGENT
+from scanner import (
+    DNS_QUERY_LIFETIME,
+    DNS_QUERY_TIMEOUT,
+    HTTP_TIMEOUT_SECONDS,
+    MAX_WORKERS,
+    USER_AGENT,
+)
 
 RECORD_TYPES: tuple[str, ...] = ("A", "AAAA", "MX", "NS", "TXT", "CNAME")
+PUBLIC_DNS_SERVERS: tuple[str, ...] = ("1.1.1.1", "8.8.8.8", "9.9.9.9")
 
 
-def _query_single_record_type(hostname: str, rtype: str, timeout: float) -> tuple[str, list[str], str | None]:
-    resolver = dns.resolver.Resolver()
+def create_public_resolver(
+    timeout: float = DNS_QUERY_TIMEOUT,
+    lifetime: float = DNS_QUERY_LIFETIME,
+) -> dns.resolver.Resolver:
+    """Instantiate a dedicated resolver forced to public DNS resolvers from the first query."""
+    resolver = dns.resolver.Resolver(configure=False)
+    resolver.nameservers = list(PUBLIC_DNS_SERVERS)
     resolver.timeout = timeout
-    resolver.lifetime = timeout
+    resolver.lifetime = lifetime
+    return resolver
+
+
+def _extract_failed_resolvers(exc: dns.exception.DNSException) -> list[str]:
+    details = getattr(exc, "kwargs", None)
+    if not isinstance(details, dict):
+        return []
+    raw_errors = details.get("errors")
+    if not isinstance(raw_errors, list):
+        return []
+    resolvers: list[str] = []
+    for entry in raw_errors:
+        if not isinstance(entry, tuple) or not entry:
+            continue
+        ns_label = str(entry[0])
+        ns_ip = ns_label.split(":", 1)[-1].split("@", 1)[0].strip()
+        if ns_ip and ns_ip not in resolvers:
+            resolvers.append(ns_ip)
+    return resolvers
+
+
+def _query_single_record_type(
+    hostname: str,
+    rtype: str,
+    timeout: float = DNS_QUERY_TIMEOUT,
+    lifetime: float = DNS_QUERY_LIFETIME,
+) -> tuple[str, list[str], str | None, str | None]:
+    resolver = create_public_resolver(timeout=timeout, lifetime=lifetime)
     try:
         answers = resolver.resolve(hostname, rtype)
         values: list[str] = []
@@ -26,13 +66,25 @@ def _query_single_record_type(hostname: str, rtype: str, timeout: float) -> tupl
             if rtype == "TXT":
                 text = text.strip('"')
             values.append(text)
-        return rtype, sorted(set(values)), None
+        fallback_note: str | None = None
+        ans_ns = getattr(answers, "nameserver", None)
+        if isinstance(ans_ns, str) and ans_ns in PUBLIC_DNS_SERVERS and ans_ns != PUBLIC_DNS_SERVERS[0]:
+            idx = PUBLIC_DNS_SERVERS.index(ans_ns)
+            skipped = ", ".join(PUBLIC_DNS_SERVERS[:idx])
+            fallback_note = f"{rtype} (fell back past {skipped} to {ans_ns})"
+        return rtype, sorted(set(values)), None, fallback_note
     except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
-        return rtype, [], None
-    except (dns.resolver.NoNameservers, dns.exception.Timeout) as exc:
-        return rtype, [], f"{type(exc).__name__}: {exc}"
+        return rtype, [], None, None
+    except dns.exception.Timeout as exc:
+        failed_ns = _extract_failed_resolvers(exc)
+        ns_detail = f" on resolver(s) {', '.join(failed_ns)}" if failed_ns else ""
+        return rtype, [], f"timed out{ns_detail} ({type(exc).__name__}: {exc})", None
+    except dns.resolver.NoNameservers as exc:
+        failed_ns = _extract_failed_resolvers(exc)
+        ns_detail = f" (resolvers: {', '.join(failed_ns)})" if failed_ns else ""
+        return rtype, [], f"all public resolvers failed{ns_detail} ({type(exc).__name__}: {exc})", None
     except dns.exception.DNSException as exc:
-        return rtype, [], str(exc)
+        return rtype, [], str(exc), None
 
 
 def parse_crtsh_payload(entries: Any, domain: str) -> list[str]:
@@ -60,7 +112,7 @@ def parse_crtsh_payload(entries: Any, domain: str) -> list[str]:
     return sorted(found)
 
 
-def fetch_crtsh_subdomains(domain: str, timeout: float = TIMEOUT_SECONDS) -> dict[str, Any]:
+def fetch_crtsh_subdomains(domain: str, timeout: float = HTTP_TIMEOUT_SECONDS) -> dict[str, Any]:
     """Query crt.sh passively for Certificate Transparency subdomains."""
     url = f"https://crt.sh/?q=%25.{domain}&output=json"
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
@@ -76,7 +128,7 @@ def fetch_crtsh_subdomains(domain: str, timeout: float = TIMEOUT_SECONDS) -> dic
             return {"subdomains": [], "source": "crt.sh", "error": "crt.sh returned non-JSON response"}
         return {"subdomains": parse_crtsh_payload(payload, domain), "source": "crt.sh", "error": None}
     except requests.Timeout:
-        return {"subdomains": [], "source": "crt.sh", "error": "crt.sh request timed out (3s limit)"}
+        return {"subdomains": [], "source": "crt.sh", "error": f"crt.sh request timed out ({timeout:g}s limit)"}
     except requests.RequestException as exc:
         return {"subdomains": [], "source": "crt.sh", "error": f"crt.sh request failed: {exc}"}
 
@@ -85,7 +137,8 @@ def collect_dns_recon(
     hostname: str,
     domain: str,
     is_ip: bool = False,
-    timeout: float = TIMEOUT_SECONDS,
+    timeout: float = DNS_QUERY_LIFETIME,
+    crt_timeout: float = HTTP_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Collect passive DNS records for ``hostname`` and crt.sh subdomains for ``domain``."""
     if is_ip:
@@ -95,22 +148,37 @@ def collect_dns_recon(
             "errors": ["Target is an IP literal; DNS and crt.sh enumeration skipped."],
         }
 
+    query_lifetime = min(DNS_QUERY_LIFETIME, timeout) if timeout > 0 else DNS_QUERY_LIFETIME
+    query_timeout = min(DNS_QUERY_TIMEOUT, query_lifetime)
+
     records: dict[str, list[str]] = {rtype: [] for rtype in RECORD_TYPES}
-    errors: list[str] = []
+    errors: list[str] = [
+        f"DNS: Using public resolvers directly ({', '.join(PUBLIC_DNS_SERVERS)}; "
+        f"timeout={query_timeout:g}s, lifetime={query_lifetime:g}s)."
+    ]
+    fallback_notes: list[str] = []
 
     with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(RECORD_TYPES) + 1)) as pool:
-        futures = {pool.submit(_query_single_record_type, hostname, rtype, timeout): rtype for rtype in RECORD_TYPES}
-        crt_future = pool.submit(fetch_crtsh_subdomains, domain, timeout)
+        futures = {
+            pool.submit(_query_single_record_type, hostname, rtype, query_timeout, query_lifetime): rtype
+            for rtype in RECORD_TYPES
+        }
+        crt_future = pool.submit(fetch_crtsh_subdomains, domain, crt_timeout)
 
         for future in as_completed(futures):
-            rtype, values, err = future.result()
+            rtype, values, err, fallback_note = future.result()
             records[rtype] = values
             if err:
                 errors.append(f"DNS {rtype}: {err}")
+            if fallback_note:
+                fallback_notes.append(fallback_note)
 
         crt_res = crt_future.result()
         if crt_res.get("error"):
             errors.append(str(crt_res["error"]))
+
+    if fallback_notes:
+        errors.append(f"DNS fallback notice: {', '.join(sorted(fallback_notes))}.")
 
     return {
         "records": records,

@@ -8,8 +8,18 @@ from typing import Any
 from urllib.parse import urlparse
 
 TIMEOUT_SECONDS: float = 3.0
+HTTP_TIMEOUT_SECONDS: float = 5.0
+PORT_TIMEOUT_SECONDS: float = 2.5
+DNS_QUERY_TIMEOUT: float = 1.5
+DNS_QUERY_LIFETIME: float = 3.0
 MAX_WORKERS: int = 10
 USER_AGENT: str = "AuthorizedPostureScanner/1.0 (passive-defensive-audit)"
+
+WAF_CHALLENGE_HEADERS: tuple[str, ...] = (
+    "cf-mitigated",
+    "x-sucuri-id",
+    "x-akamai-transformed",
+)
 
 _MULTI_LABEL_TLDS = {
     "co.uk",
@@ -125,12 +135,36 @@ def normalize_target(raw_target: str) -> dict[str, Any]:
     }
 
 
+def detect_waf_or_rate_limit(
+    status_code: int | None,
+    headers: dict[str, Any] | None = None,
+) -> list[str]:
+    """Identify HTTP 403/429 responses and common WAF challenge headers."""
+    signals: list[str] = []
+    if status_code in {403, 429}:
+        signals.append(f"HTTP {status_code}")
+
+    if headers:
+        lower_headers = {str(k).lower(): v for k, v in headers.items() if v is not None}
+        for header_name in WAF_CHALLENGE_HEADERS:
+            if header_name in lower_headers:
+                signals.append(f"header {header_name}")
+
+    return signals
+
+
 __all__ = [
     "TIMEOUT_SECONDS",
+    "HTTP_TIMEOUT_SECONDS",
+    "PORT_TIMEOUT_SECONDS",
+    "DNS_QUERY_TIMEOUT",
+    "DNS_QUERY_LIFETIME",
     "MAX_WORKERS",
     "USER_AGENT",
+    "WAF_CHALLENGE_HEADERS",
     "AuthorizationRequiredError",
     "InvalidTargetError",
+    "detect_waf_or_rate_limit",
     "is_ip_address",
     "extract_apex_domain",
     "normalize_target",
