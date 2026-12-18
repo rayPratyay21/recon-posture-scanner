@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from scanner import AuthorizationRequiredError, InvalidTargetError
+from scanner import AuthorizationRequiredError, InvalidTargetError, TIMEOUT_SECONDS
 from scanner.runner import render_markdown_report, run_scan
 
 
@@ -120,6 +120,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run scan without persisting results to SQLite.",
     )
+    parser.add_argument(
+        "--allow-private",
+        action="store_true",
+        help="Allow scanning private, loopback, link-local, or reserved IP targets.",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=TIMEOUT_SECONDS,
+        help=f"Per-operation network timeout in seconds (default: {TIMEOUT_SECONDS}).",
+    )
     return parser
 
 
@@ -135,12 +146,18 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    if args.timeout <= 0:
+        print("Error: --timeout must be greater than 0.", file=sys.stderr)
+        return 2
+
     try:
         result = run_scan(
             raw_target=args.target,
             authorized=True,
             save_to_db=not args.no_save,
             db_path=args.db,
+            timeout=args.timeout,
+            allow_private=args.allow_private,
         )
     except (AuthorizationRequiredError, InvalidTargetError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

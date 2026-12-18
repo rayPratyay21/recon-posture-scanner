@@ -24,6 +24,27 @@ SEVERITY_ORDER: dict[str, int] = {
 }
 
 _VERSION_IN_HEADER_RE = re.compile(r"/\d+(?:\.\d+)*|\b\d+\.\d+(?:\.\d+)*\b")
+_WAF_BLOCK_ERROR_SIGNATURES: tuple[str, ...] = (
+    "handshake failure",
+    "handshake_failure",
+    "alert handshake",
+    "connection reset",
+    "connection aborted",
+    "forcibly closed",
+    "eof occurred in violation of protocol",
+)
+
+
+def _looks_like_waf_block(http_tls: dict[str, Any]) -> bool:
+    """Return True when TLS/HTTP errors or status code 403 suggest CDN/WAF edge blocking."""
+    if not http_tls:
+        return False
+    if http_tls.get("status_code") == 403:
+        return True
+    combined_errors = " ".join(
+        str(http_tls.get(key) or "") for key in ("tls_error", "http_error")
+    ).lower()
+    return any(sig in combined_errors for sig in _WAF_BLOCK_ERROR_SIGNATURES)
 
 
 @dataclass(frozen=True)
@@ -95,9 +116,30 @@ def _evaluate_tls_and_transport(
     http_tls: dict[str, Any],
     headers: dict[str, str],
     findings: list[Finding],
+    waf_interference_suspected: bool = False,
 ) -> None:
     https_supported = bool(http_tls.get("https_supported", False))
     if not https_supported:
+        if waf_interference_suspected:
+            findings.append(
+                Finding(
+                    rule_id="TLS_UNREACHABLE_BEHIND_CDN",
+                    category="TLS & Transport",
+                    severity="Info",
+                    points_deducted=2,
+                    title="HTTPS unreachable behind CDN/WAF (suspected edge interference)",
+                    evidence=(
+                        http_tls.get("tls_error")
+                        or http_tls.get("http_error")
+                        or "CDN/WAF edge returned a block or reset signature during HTTPS inspection."
+                    ),
+                    remediation=(
+                        "This looks like edge interference rather than a confirmed TLS outage. "
+                        "Verify HTTPS directly from an allowlisted IP or review CDN/WAF TLS and bot-protection rules."
+                    ),
+                )
+            )
+            return
         findings.append(
             Finding(
                 rule_id="TLS_NO_HTTPS",
@@ -355,8 +397,13 @@ def _evaluate_exposed_paths(passive_checks: dict[str, Any], findings: list[Findi
         )
 
 
-def _evaluate_open_ports(port_results: list[dict[str, Any]], findings: list[Finding]) -> None:
+def _evaluate_open_ports(
+    port_results: list[dict[str, Any]],
+    findings: list[Finding],
+    waf_interference_suspected: bool = False,
+) -> None:
     seen_ports: set[int] = set()
+    sensitive_entries: list[tuple[int, str, str]] = []
     for entry in port_results:
         if str(entry.get("state", "open")).lower() != "open":
             continue
@@ -367,8 +414,35 @@ def _evaluate_open_ports(port_results: list[dict[str, Any]], findings: list[Find
         if port not in SENSITIVE_PORTS or port in seen_ports:
             continue
         seen_ports.add(port)
-        service = entry.get("service") or SENSITIVE_PORTS[port]
+        service = str(entry.get("service") or SENSITIVE_PORTS[port])
         banner = str(entry.get("banner") or "").strip()
+        sensitive_entries.append((port, service, banner))
+
+    if not sensitive_entries:
+        return
+
+    if waf_interference_suspected:
+        port_summary = ", ".join(f"{port}/{service}" for port, service, _ in sensitive_entries)
+        findings.append(
+            Finding(
+                rule_id="PORT_SCAN_UNRELIABLE_BEHIND_CDN",
+                category="Exposed Paths & Ports",
+                severity="Info",
+                points_deducted=1,
+                title="Sensitive port results unreliable behind CDN/WAF edge",
+                evidence=(
+                    f"Sensitive ports ({port_summary}) appeared open alongside CDN/WAF block signatures; "
+                    "the scanned IP is shared CDN/anycast infrastructure and the ports likely belong to an unrelated tenant."
+                ),
+                remediation=(
+                    "Verify open ports directly against the origin server IP from an authorized host "
+                    "rather than the shared CDN/anycast edge address."
+                ),
+            )
+        )
+        return
+
+    for port, service, banner in sensitive_entries:
         evidence = f"TCP port {port} ({service}) accepted external connections."
         if banner:
             evidence += f" Banner: {banner[:100]}"
@@ -395,14 +469,26 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     passive_checks = scan_data.get("passive_checks") or {}
     open_ports = scan_data.get("open_ports") or []
 
+    cdn_waf_detected = any(t.get("category") == "CDN/WAF" for t in tech_stack)
+    waf_interference_suspected = cdn_waf_detected and _looks_like_waf_block(http_tls)
+
     headers = _normalize_headers(http_tls.get("security_headers_raw") or http_tls.get("headers"))
 
-    _evaluate_tls_and_transport(http_tls, headers, findings)
+    _evaluate_tls_and_transport(
+        http_tls,
+        headers,
+        findings,
+        waf_interference_suspected=waf_interference_suspected,
+    )
     _evaluate_whois(whois_data, findings)
     _evaluate_headers_and_tech(http_tls, headers, tech_stack, findings)
     _evaluate_cookies(passive_checks, findings)
     _evaluate_exposed_paths(passive_checks, findings)
-    _evaluate_open_ports(open_ports, findings)
+    _evaluate_open_ports(
+        open_ports,
+        findings,
+        waf_interference_suspected=waf_interference_suspected,
+    )
 
     findings.sort(key=lambda f: (SEVERITY_ORDER.get(f.severity, 99), -f.points_deducted, f.rule_id))
 
@@ -422,5 +508,6 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
         "total_deductions": total_deductions,
         "findings_count": len(findings),
         "severity_counts": severity_counts,
+        "cdn_waf_detected": cdn_waf_detected,
         "findings": [f.to_dict() for f in findings],
     }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import socket
 from typing import Any
 
 from scanner import (
@@ -13,6 +14,8 @@ from scanner import (
     PORT_TIMEOUT_SECONDS,
     TIMEOUT_SECONDS,
     AuthorizationRequiredError,
+    InvalidTargetError,
+    is_private_or_reserved_ip,
     normalize_target,
 )
 from scanner.db import save_scan
@@ -25,12 +28,35 @@ from scanner.tech_fingerprint import fingerprint_target
 from scanner.whois_recon import collect_whois
 
 
+def _block_private_targets(hostname: str, is_ip: bool, allow_private: bool) -> None:
+    """Reject targets resolving to private, loopback, link-local, or reserved IPs unless allowed."""
+    if allow_private:
+        return
+
+    if is_ip:
+        candidate_ips = [hostname]
+    else:
+        try:
+            addr_infos = socket.getaddrinfo(hostname, None)
+        except OSError:
+            return
+        candidate_ips = [info[4][0] for info in addr_infos if info and len(info) > 4 and info[4]]
+
+    for ip in candidate_ips:
+        if is_private_or_reserved_ip(ip):
+            raise InvalidTargetError(
+                f"Refusing to scan private, loopback, link-local, or reserved target '{hostname}' "
+                f"(resolved to {ip}). Pass --allow-private if scanning an authorized internal host."
+            )
+
+
 def run_scan(
     raw_target: str,
     authorized: bool = False,
     save_to_db: bool = True,
     db_path: str | None = None,
     timeout: float | None = None,
+    allow_private: bool = False,
 ) -> dict[str, Any]:
     """Execute a complete passive posture & recon scan on an explicitly authorized target."""
     if not authorized:
@@ -49,6 +75,7 @@ def run_scan(
     hostname = target_info["hostname"]
     domain = target_info["domain"]
     is_ip = target_info["is_ip"]
+    _block_private_targets(hostname, is_ip, allow_private)
 
     with ThreadPoolExecutor(max_workers=min(4, MAX_WORKERS)) as pool:
         dns_future = pool.submit(collect_dns_recon, hostname, domain, is_ip, dns_lifetime, crt_timeout)

@@ -3,25 +3,82 @@
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict, deque
+import hmac
 import json
+import logging
 import os
 from pathlib import Path
+import threading
+import time
 from typing import Any
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
-from scanner import AuthorizationRequiredError, InvalidTargetError
+from scanner import AuthorizationRequiredError, InvalidTargetError, TIMEOUT_SECONDS
 from scanner.db import delete_scan, get_scan, init_db, list_scans
 from scanner.runner import render_markdown_report, run_scan
 
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
 
+_RATE_LIMIT_MAX_REQUESTS = 10
+_RATE_LIMIT_WINDOW_SECONDS = 60.0
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _parse_scan_timeout(raw_value: str | None) -> float:
+    if not raw_value:
+        return TIMEOUT_SECONDS
+    try:
+        parsed = float(raw_value)
+        if parsed > 0:
+            return parsed
+        logging.warning(
+            "Ignoring non-positive POSTURE_SCAN_TIMEOUT=%r; using default %ss.",
+            raw_value,
+            TIMEOUT_SECONDS,
+        )
+    except ValueError:
+        logging.warning(
+            "Invalid POSTURE_SCAN_TIMEOUT=%r; using default %ss.",
+            raw_value,
+            TIMEOUT_SECONDS,
+        )
+    return TIMEOUT_SECONDS
+
+
+_API_KEY: str | None = os.environ.get("POSTURE_API_KEY") or None
+
+
+def _api_key_ok(configured_key: str | None = None) -> bool:
+    """Return True if no API key is configured, or if X-API-Key matches it."""
+    expected = _API_KEY if configured_key is None else configured_key
+    if not expected:
+        return True
+    provided = request.headers.get("X-API-Key") or ""
+    return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _warn_if_exposed_without_auth(host: str, api_key: str | None) -> None:
+    """Log a warning when binding beyond loopback with no POSTURE_API_KEY set."""
+    normalized_host = host.strip("[]").lower()
+    if normalized_host not in _LOOPBACK_HOSTS and not api_key:
+        logging.warning(
+            "Binding to non-loopback host '%s' with POSTURE_API_KEY unset: "
+            "the dashboard and API will be reachable with no authentication.",
+            host,
+        )
+
 
 def create_app(db_path: str | None = None) -> Flask:
     """Create and configure the Flask dashboard and API application."""
     app = Flask(__name__, static_folder=str(WEB_DIR), static_url_path="")
     resolved_db = db_path or os.environ.get("POSTURE_DB_PATH") or None
+    api_key = os.environ.get("POSTURE_API_KEY") or None
+    scan_timeout = _parse_scan_timeout(os.environ.get("POSTURE_SCAN_TIMEOUT"))
+    rate_buckets: defaultdict[str, deque[float]] = defaultdict(deque)
+    rate_lock = threading.Lock()
     init_db(resolved_db)
 
     @app.get("/")
@@ -34,6 +91,27 @@ def create_app(db_path: str | None = None) -> Flask:
 
     @app.post("/api/scan")
     def trigger_scan() -> tuple[Response, int] | Response:
+        if not _api_key_ok(api_key or ""):
+            return jsonify({"error": "Unauthorized. Valid X-API-Key header required."}), 401
+
+        client_ip = request.remote_addr or "unknown"
+        now = time.monotonic()
+        with rate_lock:
+            timestamps = rate_buckets[client_ip]
+            cutoff = now - _RATE_LIMIT_WINDOW_SECONDS
+            while timestamps and timestamps[0] <= cutoff:
+                timestamps.popleft()
+            if len(timestamps) >= _RATE_LIMIT_MAX_REQUESTS:
+                return (
+                    jsonify(
+                        {
+                            "error": "Rate limit exceeded. Maximum 10 requests per 60 seconds."
+                        }
+                    ),
+                    429,
+                )
+            timestamps.append(now)
+
         payload: dict[str, Any] = request.get_json(silent=True) or {}
         target = str(payload.get("target") or "").strip()
         authorized = payload.get("authorized") is True
@@ -60,12 +138,21 @@ def create_app(db_path: str | None = None) -> Flask:
                 authorized=True,
                 save_to_db=True,
                 db_path=resolved_db,
+                timeout=scan_timeout,
             )
             return jsonify(result), 200
         except (AuthorizationRequiredError, InvalidTargetError) as exc:
             return jsonify({"error": str(exc)}), 400
-        except Exception as exc:  # noqa: BLE001
-            return jsonify({"error": f"Scan failed: {exc}"}), 500
+        except Exception:  # noqa: BLE001
+            app.logger.exception("Scan failed for target %r", target)
+            return (
+                jsonify(
+                    {
+                        "error": "Scan failed due to an internal error. Check server logs for details."
+                    }
+                ),
+                500,
+            )
 
     @app.get("/api/scans")
     def get_scan_history() -> Response:
@@ -107,6 +194,8 @@ def create_app(db_path: str | None = None) -> Flask:
 
     @app.delete("/api/scans/<int:scan_id>")
     def remove_scan(scan_id: int) -> tuple[Response, int] | Response:
+        if not _api_key_ok(api_key or ""):
+            return jsonify({"error": "Unauthorized. Valid X-API-Key header required."}), 401
         deleted = delete_scan(scan_id, db_path=resolved_db)
         if not deleted:
             return jsonify({"error": f"Scan #{scan_id} not found."}), 404
@@ -123,4 +212,5 @@ if __name__ == "__main__":
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "5000")), help="Bind port (default: 5000)")
     args = parser.parse_args()
+    _warn_if_exposed_without_auth(args.host, os.environ.get("POSTURE_API_KEY") or None)
     app.run(host=args.host, port=args.port, debug=False, threaded=True)

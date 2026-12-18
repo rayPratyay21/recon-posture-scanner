@@ -73,6 +73,29 @@ def is_ip_address(host: str) -> bool:
         return False
 
 
+def is_private_or_reserved_ip(ip_str: str) -> bool:
+    """Return True if ``ip_str`` is loopback, link-local, private, reserved, multicast, or unspecified."""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+
+    candidates = [ip]
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        candidates.append(mapped)
+
+    return any(
+        addr.is_loopback
+        or addr.is_link_local
+        or addr.is_private
+        or addr.is_reserved
+        or addr.is_multicast
+        or addr.is_unspecified
+        for addr in candidates
+    )
+
+
 def extract_apex_domain(hostname: str) -> str:
     """Best-effort extraction of the registrable domain for WHOIS and crt.sh."""
     host = hostname.lower().rstrip(".")
@@ -166,6 +189,7 @@ __all__ = [
     "InvalidTargetError",
     "detect_waf_or_rate_limit",
     "is_ip_address",
+    "is_private_or_reserved_ip",
     "extract_apex_domain",
     "normalize_target",
 ]

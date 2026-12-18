@@ -14,6 +14,8 @@ import whois
 from scanner import DNS_QUERY_LIFETIME, DNS_QUERY_TIMEOUT, TIMEOUT_SECONDS
 from scanner.dns_recon import create_public_resolver
 
+_WHOIS_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="whois-worker")
+
 
 def _coerce_datetime(value: Any) -> datetime | None:
     if value is None:
@@ -159,8 +161,7 @@ def collect_whois(domain: str, is_ip: bool = False, timeout: float = TIMEOUT_SEC
 
     dnssec_dns_check = _check_dnssec_via_dns(domain, timeout=timeout)
 
-    executor = ThreadPoolExecutor(max_workers=1)
-    future = executor.submit(_run_whois_query, domain, timeout)
+    future = _WHOIS_EXECUTOR.submit(_run_whois_query, domain, timeout)
     try:
         raw = future.result(timeout=timeout)
         if not raw or (isinstance(raw, dict) and not any(raw.values())):
@@ -176,6 +177,7 @@ def collect_whois(domain: str, is_ip: bool = False, timeout: float = TIMEOUT_SEC
             }
         return parse_whois_result(raw, dnssec_dns_check=dnssec_dns_check)
     except FuturesTimeoutError:
+        future.cancel()
         return {
             "registrar": None,
             "creation_date": None,
@@ -197,5 +199,3 @@ def collect_whois(domain: str, is_ip: bool = False, timeout: float = TIMEOUT_SEC
             "dnssec_status": dnssec_dns_check,
             "error": f"WHOIS unavailable or rate-limited: {exc}",
         }
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
