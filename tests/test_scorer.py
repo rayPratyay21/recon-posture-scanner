@@ -311,3 +311,35 @@ def test_sqlite_save_and_load_roundtrip(tmp_path) -> None:
     assert len(history) == 1
     assert history[0]["scan_id"] == scan_id
 
+
+def test_sqlite_roundtrip_preserves_cdn_and_cve_fields(tmp_path) -> None:
+    """Regression test: cdn_waf_detected / cve_lookup_status / cve_results must survive
+    the SQLite save/load round trip, not just exist in the in-memory run_scan() result."""
+    db_file = str(tmp_path / "test_cve_roundtrip.db")
+    mock_scan = _perfect_baseline_scan()
+    score = score_posture(mock_scan)
+    assert score["cdn_waf_detected"] is True  # baseline fixture includes Cloudflare
+
+    full_payload = {
+        "target": "https://example.com",
+        "hostname": "example.com",
+        "domain": "example.com",
+        "scanned_at": "2026-12-18T00:00:00+00:00",
+        "dns": {"records": {"A": [], "AAAA": [], "MX": [], "NS": [], "TXT": [], "CNAME": []}, "subdomains": []},
+        "whois": mock_scan["whois"],
+        "tech_stack": mock_scan["tech_stack"],
+        "http_tls": mock_scan["http_tls"],
+        "open_ports": mock_scan["open_ports"],
+        "passive_checks": mock_scan["passive_checks"],
+        "cve_lookup_status": "ok",
+        "cve_results": {"matches": [{"cve_id": "CVE-2024-0000"}], "notes": [], "errors": []},
+        "score": score,
+        "errors": [],
+    }
+    scan_id = save_scan(full_payload, db_path=db_file)
+    loaded = get_scan(scan_id, db_path=db_file)
+    assert loaded is not None
+    assert loaded["score"]["cdn_waf_detected"] is True
+    assert loaded["cve_lookup_status"] == "ok"
+    assert loaded["cve_results"]["matches"] == [{"cve_id": "CVE-2024-0000"}]
+

@@ -27,7 +27,10 @@ CREATE TABLE IF NOT EXISTS scans (
     findings_count INTEGER NOT NULL,
     http_tls_json TEXT NOT NULL,
     passive_checks_json TEXT NOT NULL,
-    errors_json TEXT NOT NULL
+    errors_json TEXT NOT NULL,
+    cdn_waf_detected INTEGER NOT NULL DEFAULT 0,
+    cve_lookup_status TEXT,
+    cve_results_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS whois_records (
@@ -111,10 +114,28 @@ def _connect(db_path: str | None = None) -> sqlite3.Connection:
     return conn
 
 
+# Columns added after the original `scans` table was shipped. CREATE TABLE IF NOT EXISTS
+# only affects brand-new databases, so an existing posture_scans.db needs these added via
+# ALTER TABLE or every save_scan()/get_scan() call against it will break (missing column).
+_SCANS_TABLE_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("cdn_waf_detected", "INTEGER NOT NULL DEFAULT 0"),
+    ("cve_lookup_status", "TEXT"),
+    ("cve_results_json", "TEXT"),
+)
+
+
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    existing_columns = {row["name"] for row in conn.execute("PRAGMA table_info(scans)").fetchall()}
+    for column_name, column_def in _SCANS_TABLE_MIGRATIONS:
+        if column_name not in existing_columns:
+            conn.execute(f"ALTER TABLE scans ADD COLUMN {column_name} {column_def}")
+
+
 def init_db(db_path: str | None = None) -> None:
-    """Create normalized SQLite tables if they do not exist."""
+    """Create normalized SQLite tables if they do not exist, and migrate older ones in place."""
     with _connect(db_path) as conn:
         conn.executescript(_SCHEMA_SQL)
+        _migrate_schema(conn)
 
 
 def save_scan(scan_result: dict[str, Any], db_path: str | None = None) -> int:
@@ -140,8 +161,9 @@ def save_scan(scan_result: dict[str, Any], db_path: str | None = None) -> int:
                 target, hostname, domain, scanned_at,
                 posture_score, exposure_risk_score, grade, risk_level,
                 total_deductions, findings_count,
-                http_tls_json, passive_checks_json, errors_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                http_tls_json, passive_checks_json, errors_json,
+                cdn_waf_detected, cve_lookup_status, cve_results_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 scan_result["target"],
@@ -157,6 +179,9 @@ def save_scan(scan_result: dict[str, Any], db_path: str | None = None) -> int:
                 json.dumps(http_tls_stored),
                 json.dumps(scan_result.get("passive_checks") or {}),
                 json.dumps(scan_result.get("errors") or []),
+                int(bool(score_info.get("cdn_waf_detected", False))),
+                scan_result.get("cve_lookup_status"),
+                json.dumps(scan_result.get("cve_results") or {}),
             ),
         )
         scan_id = int(cur.lastrowid)
@@ -355,6 +380,8 @@ def get_scan(scan_id: int, db_path: str | None = None) -> dict[str, Any] | None:
         },
         "open_ports": open_ports,
         "tech_stack": tech_stack,
+        "cve_lookup_status": scan_row["cve_lookup_status"],
+        "cve_results": json.loads(scan_row["cve_results_json"]) if scan_row["cve_results_json"] else {},
         "score": {
             "posture_score": scan_row["posture_score"],
             "exposure_risk_score": scan_row["exposure_risk_score"],
@@ -363,6 +390,7 @@ def get_scan(scan_id: int, db_path: str | None = None) -> dict[str, Any] | None:
             "total_deductions": scan_row["total_deductions"],
             "findings_count": scan_row["findings_count"],
             "severity_counts": severity_counts,
+            "cdn_waf_detected": bool(scan_row["cdn_waf_detected"]),
             "findings": findings,
         },
     }
