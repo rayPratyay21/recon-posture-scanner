@@ -115,6 +115,7 @@ def create_app(db_path: str | None = None) -> Flask:
         payload: dict[str, Any] = request.get_json(silent=True) or {}
         target = str(payload.get("target") or "").strip()
         authorized = payload.get("authorized") is True
+        skip_cve = payload.get("skip_cve") is True
 
         if not authorized:
             return (
@@ -139,6 +140,7 @@ def create_app(db_path: str | None = None) -> Flask:
                 save_to_db=True,
                 db_path=resolved_db,
                 timeout=scan_timeout,
+                skip_cve=skip_cve,
             )
             return jsonify(result), 200
         except (AuthorizationRequiredError, InvalidTargetError) as exc:

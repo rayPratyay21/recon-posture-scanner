@@ -24,6 +24,8 @@ SEVERITY_ORDER: dict[str, int] = {
 }
 
 _VERSION_IN_HEADER_RE = re.compile(r"/\d+(?:\.\d+)*|\b\d+\.\d+(?:\.\d+)*\b")
+MAX_CVES_PER_TECH: int = 5
+MAX_CVE_TOTAL_DEDUCTION: int = 40
 _WAF_BLOCK_ERROR_SIGNATURES: tuple[str, ...] = (
     "handshake failure",
     "handshake_failure",
@@ -459,6 +461,122 @@ def _evaluate_open_ports(
         )
 
 
+def _map_cvss_to_severity(cvss_score: float | None) -> tuple[str, int]:
+    if cvss_score is None or cvss_score <= 0:
+        return "Info", 0
+    if cvss_score >= 9.0:
+        return "Critical", 25
+    if cvss_score >= 7.0:
+        return "High", 15
+    if cvss_score >= 4.0:
+        return "Medium", 8
+    return "Low", 3
+
+
+def _evaluate_cve_findings(cve_results: dict[str, Any] | None, findings: list[Finding]) -> None:
+    if not cve_results:
+        return
+
+    matches = cve_results.get("matches") or []
+    if not isinstance(matches, list):
+        return
+
+    candidates_by_id: dict[str, dict[str, Any]] = {}
+    for tech_entry in matches:
+        if not isinstance(tech_entry, dict):
+            continue
+        raw_cves = tech_entry.get("cves") or []
+        if not isinstance(raw_cves, list):
+            continue
+
+        tech_deduped: dict[str, dict[str, Any]] = {}
+        for item in raw_cves:
+            if not isinstance(item, dict):
+                continue
+            cve_id = str(item.get("cve_id") or "").strip()
+            if not cve_id:
+                continue
+            raw_score = item.get("cvss_score")
+            try:
+                cvss_score = float(raw_score) if raw_score is not None else None
+            except (TypeError, ValueError):
+                cvss_score = None
+            normalized = {
+                "cve_id": cve_id,
+                "cvss_score": cvss_score,
+                "description": str(item.get("description") or "").strip(),
+                "nvd_url": str(item.get("nvd_url") or f"https://nvd.nist.gov/vuln/detail/{cve_id}"),
+                "cpe": str(item.get("cpe") or "").strip(),
+                "tech_name": str(item.get("tech_name") or tech_entry.get("tech_name") or "Unknown"),
+                "tech_version": str(item.get("tech_version") or tech_entry.get("version") or ""),
+            }
+            existing_tech = tech_deduped.get(cve_id)
+            if existing_tech is None or (cvss_score or 0.0) > (existing_tech.get("cvss_score") or 0.0):
+                tech_deduped[cve_id] = normalized
+
+        top_for_tech = sorted(
+            tech_deduped.values(),
+            key=lambda c: (-(c.get("cvss_score") or 0.0), c["cve_id"]),
+        )[:MAX_CVES_PER_TECH]
+
+        for cve_item in top_for_tech:
+            cve_id = cve_item["cve_id"]
+            existing_global = candidates_by_id.get(cve_id)
+            if existing_global is None or (cve_item.get("cvss_score") or 0.0) > (existing_global.get("cvss_score") or 0.0):
+                candidates_by_id[cve_id] = cve_item
+
+    ordered_cves = sorted(
+        candidates_by_id.values(),
+        key=lambda c: (-(c.get("cvss_score") or 0.0), c["cve_id"]),
+    )
+
+    remaining_budget = MAX_CVE_TOTAL_DEDUCTION
+    for cve_item in ordered_cves:
+        cve_id = cve_item["cve_id"]
+        cvss_score = cve_item.get("cvss_score")
+        severity, base_points = _map_cvss_to_severity(cvss_score)
+        deducted = min(base_points, remaining_budget)
+        remaining_budget -= deducted
+
+        tech_name = cve_item["tech_name"]
+        tech_version = cve_item["tech_version"]
+        tech_label = f"{tech_name} {tech_version}".strip()
+        cvss_text = f"CVSS {cvss_score:.1f}" if cvss_score is not None else "CVSS unscored"
+        nvd_url = cve_item["nvd_url"]
+        cpe_text = f" ({cve_item['cpe']})" if cve_item.get("cpe") else ""
+        desc = cve_item.get("description") or ""
+        desc_part = f" Summary: {desc}" if desc else ""
+        cap_note = (
+            f" Deduction capped at -{deducted} pts (overall -{MAX_CVE_TOTAL_DEDUCTION} pt CVE category cap)."
+            if deducted < base_points
+            else ""
+        )
+
+        normalized_id = cve_id.upper().replace("-", "_")
+        rule_id = normalized_id if normalized_id.startswith("CVE_") else f"CVE_{normalized_id}"
+
+        findings.append(
+            Finding(
+                rule_id=rule_id,
+                category="Known CVEs (NVD)",
+                severity=severity,
+                points_deducted=deducted,
+                title=f"{tech_label}: {cve_id} ({cvss_text})",
+                evidence=(
+                    f"Heuristic match based on detected version-string matching for {tech_label}{cpe_text} "
+                    f"against NVD {cve_id} ({cvss_text}).{desc_part} "
+                    f"Reference: {nvd_url}. "
+                    "Passive version banners/assets can reflect vendor-backported patches or custom builds; "
+                    f"manually verify against the linked CVE before treating it as confirmed.{cap_note}"
+                ),
+                remediation=(
+                    f"Manually verify whether {tech_label} is affected by {cve_id} at {nvd_url}, "
+                    "and upgrade to a patched release or confirm vendor security backports are applied."
+                ),
+            )
+        )
+
+
 def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     """Evaluate collected scan artifacts and return deterministic score, grade, and findings."""
     findings: list[Finding] = []
@@ -468,6 +586,7 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     tech_stack = scan_data.get("tech_stack") or []
     passive_checks = scan_data.get("passive_checks") or {}
     open_ports = scan_data.get("open_ports") or []
+    cve_results = scan_data.get("cve_results") or {}
 
     cdn_waf_detected = any(t.get("category") == "CDN/WAF" for t in tech_stack)
     waf_interference_suspected = cdn_waf_detected and _looks_like_waf_block(http_tls)
@@ -489,6 +608,7 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
         findings,
         waf_interference_suspected=waf_interference_suspected,
     )
+    _evaluate_cve_findings(cve_results, findings)
 
     findings.sort(key=lambda f: (SEVERITY_ORDER.get(f.severity, 99), -f.points_deducted, f.rule_id))
 

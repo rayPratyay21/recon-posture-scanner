@@ -12,6 +12,7 @@ HTTP_TIMEOUT_SECONDS: float = 5.0
 PORT_TIMEOUT_SECONDS: float = 2.5
 DNS_QUERY_TIMEOUT: float = 1.5
 DNS_QUERY_LIFETIME: float = 3.0
+NVD_TIMEOUT_SECONDS: float = 8.0
 MAX_WORKERS: int = 10
 USER_AGENT: str = "AuthorizedPostureScanner/1.0 (passive-defensive-audit)"
 
@@ -182,6 +183,7 @@ __all__ = [
     "PORT_TIMEOUT_SECONDS",
     "DNS_QUERY_TIMEOUT",
     "DNS_QUERY_LIFETIME",
+    "NVD_TIMEOUT_SECONDS",
     "MAX_WORKERS",
     "USER_AGENT",
     "WAF_CHALLENGE_HEADERS",

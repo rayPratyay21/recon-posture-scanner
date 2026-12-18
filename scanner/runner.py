@@ -11,6 +11,7 @@ from scanner import (
     DNS_QUERY_LIFETIME,
     HTTP_TIMEOUT_SECONDS,
     MAX_WORKERS,
+    NVD_TIMEOUT_SECONDS,
     PORT_TIMEOUT_SECONDS,
     TIMEOUT_SECONDS,
     AuthorizationRequiredError,
@@ -18,6 +19,7 @@ from scanner import (
     is_private_or_reserved_ip,
     normalize_target,
 )
+from scanner.cve_lookup import lookup_cves_for_tech_stack
 from scanner.db import save_scan
 from scanner.dns_recon import collect_dns_recon
 from scanner.http_tls import inspect_http_and_tls
@@ -57,6 +59,7 @@ def run_scan(
     db_path: str | None = None,
     timeout: float | None = None,
     allow_private: bool = False,
+    skip_cve: bool = False,
 ) -> dict[str, Any]:
     """Execute a complete passive posture & recon scan on an explicitly authorized target."""
     if not authorized:
@@ -70,6 +73,7 @@ def run_scan(
     dns_lifetime = DNS_QUERY_LIFETIME if timeout is None else min(timeout, DNS_QUERY_LIFETIME)
     whois_timeout = TIMEOUT_SECONDS if timeout is None else timeout
     port_timeout = PORT_TIMEOUT_SECONDS if timeout is None else min(timeout, PORT_TIMEOUT_SECONDS)
+    cve_timeout = NVD_TIMEOUT_SECONDS if timeout is None else timeout
 
     target_info = normalize_target(raw_target)
     hostname = target_info["hostname"]
@@ -94,6 +98,14 @@ def run_scan(
         cookies=http_tls_result.get("set_cookies") or [],
     )
 
+    cve_results = lookup_cves_for_tech_stack(
+        tech_stack=tech_stack,
+        timeout=cve_timeout,
+        db_path=db_path,
+        use_cache=save_to_db or (db_path is not None),
+        skip_cve=skip_cve,
+    )
+
     passive_checks = run_passive_checks(
         base_url=target_info["base_url"],
         http_tls_result=http_tls_result,
@@ -110,6 +122,7 @@ def run_scan(
             "tech_stack": tech_stack,
             "passive_checks": passive_checks,
             "open_ports": port_result.get("open_ports") or [],
+            "cve_results": cve_results,
         }
     )
 
@@ -121,6 +134,8 @@ def run_scan(
         errors.append(f"HTTP: {http_tls_clean['http_error']}")
     errors.extend(http_tls_clean.get("notes") or [])
     errors.extend(passive_checks.get("notes") or [])
+    errors.extend(cve_results.get("notes") or [])
+    errors.extend(cve_results.get("errors") or [])
     errors.extend(port_result.get("errors") or [])
     errors = list(dict.fromkeys(errors))
 
@@ -136,6 +151,8 @@ def run_scan(
         },
         "whois": whois_result,
         "tech_stack": tech_stack,
+        "cve_lookup_status": cve_results.get("cve_lookup_status", "ok"),
+        "cve_results": cve_results,
         "http_tls": http_tls_clean,
         "open_ports": port_result.get("open_ports") or [],
         "passive_checks": passive_checks,
@@ -173,6 +190,7 @@ def render_markdown_report(scan_result: dict[str, Any]) -> str:
         f"- Subdomains Discovered (crt.sh): {len(subdomains)}",
         f"- Open Common Ports: {len(open_ports)}",
         f"- Detected Technologies: {len(tech_stack)}",
+        f"- CVE Lookup Status: {scan_result.get('cve_lookup_status') or 'unknown'}",
         "",
         "## Findings & Remediation",
     ]

@@ -134,6 +134,7 @@ def test_cli_flags_allow_private_and_timeout() -> None:
         db_path=None,
         timeout=7.5,
         allow_private=True,
+        skip_cve=False,
     )
 
 

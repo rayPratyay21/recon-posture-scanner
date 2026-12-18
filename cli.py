@@ -126,6 +126,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Allow scanning private, loopback, link-local, or reserved IP targets.",
     )
     parser.add_argument(
+        "--skip-cve",
+        action="store_true",
+        help="Skip NVD CVE cross-referencing for detected technologies.",
+    )
+    parser.add_argument(
         "--timeout",
         type=float,
         default=TIMEOUT_SECONDS,
@@ -158,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
             db_path=args.db,
             timeout=args.timeout,
             allow_private=args.allow_private,
+            skip_cve=args.skip_cve,
         )
     except (AuthorizationRequiredError, InvalidTargetError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
@@ -90,6 +91,15 @@ CREATE TABLE IF NOT EXISTS findings (
     evidence TEXT NOT NULL,
     remediation TEXT NOT NULL,
     FOREIGN KEY (scan_id) REFERENCES scans(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS cve_cache (
+    vendor TEXT NOT NULL,
+    product TEXT NOT NULL,
+    version TEXT NOT NULL,
+    cves_json TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (vendor, product, version)
 );
 """
 
@@ -393,3 +403,60 @@ def delete_scan(scan_id: int, db_path: str | None = None) -> bool:
     with _connect(db_path) as conn:
         cur = conn.execute("DELETE FROM scans WHERE id = ?", (scan_id,))
         return cur.rowcount > 0
+
+
+def get_cached_cves(
+    vendor: str,
+    product: str,
+    version: str,
+    ttl_days: int = 7,
+    db_path: str | None = None,
+) -> list[dict[str, Any]] | None:
+    """Return cached matched CVEs for ``(vendor, product, version)`` if within ``ttl_days``."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT cves_json, fetched_at
+            FROM cve_cache
+            WHERE vendor = ? AND product = ? AND version = ?
+            """,
+            (vendor, product, version),
+        ).fetchone()
+
+    if row is None:
+        return None
+
+    try:
+        fetched_dt = datetime.fromisoformat(str(row["fetched_at"]))
+        if fetched_dt.tzinfo is None:
+            fetched_dt = fetched_dt.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - fetched_dt > timedelta(days=ttl_days):
+            return None
+        parsed = json.loads(row["cves_json"])
+        if isinstance(parsed, list):
+            return parsed
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return None
+    return None
+
+
+def set_cached_cves(
+    vendor: str,
+    product: str,
+    version: str,
+    cves: list[dict[str, Any]],
+    db_path: str | None = None,
+) -> None:
+    """Persist matched CVEs for ``(vendor, product, version)`` with the current UTC timestamp."""
+    init_db(db_path)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload = json.dumps(cves)
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO cve_cache (vendor, product, version, cves_json, fetched_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (vendor, product, version, payload, now_iso),
+        )
