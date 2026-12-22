@@ -25,7 +25,7 @@ from scanner import TIMEOUT_SECONDS, USER_AGENT
 logger = logging.getLogger(__name__)
 
 GEMINI_API_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/models"
-DEFAULT_GEMINI_MODEL: str = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL: str = "gemini-3.5-flash"
 MAX_ADVISOR_SUGGESTIONS: int = 5
 ADVISOR_RETRY_BACKOFF_SECONDS: float = 1.0
 
