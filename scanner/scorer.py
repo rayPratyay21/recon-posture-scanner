@@ -6,6 +6,8 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from scanner.email_auth import evaluate_email_auth_findings
+
 SENSITIVE_PORTS: dict[int, str] = {
     21: "FTP",
     22: "SSH",
@@ -28,6 +30,7 @@ MAX_CVES_PER_TECH: int = 5
 MAX_CVE_TOTAL_DEDUCTION: int = 40
 TAKEOVER_POINTS_PER_CANDIDATE: int = 15
 MAX_TAKEOVER_TOTAL_DEDUCTION: int = 45
+MAX_EMAIL_AUTH_TOTAL_DEDUCTION: int = 40
 _WAF_BLOCK_ERROR_SIGNATURES: tuple[str, ...] = (
     "handshake failure",
     "handshake_failure",
@@ -667,6 +670,52 @@ def _evaluate_takeover_findings(
         )
 
 
+def _evaluate_email_auth(
+    email_result: dict[str, Any] | None,
+    findings: list[Finding],
+) -> None:
+    if not email_result or not isinstance(email_result, dict):
+        return
+
+    raw_findings = evaluate_email_auth_findings(email_result)
+    if not raw_findings:
+        return
+
+    ordered = sorted(
+        raw_findings,
+        key=lambda item: (
+            SEVERITY_ORDER.get(str(item.get("severity") or "Info"), 99),
+            -int(item.get("points_deducted") or 0),
+            str(item.get("rule_id") or ""),
+        ),
+    )
+
+    remaining_budget = MAX_EMAIL_AUTH_TOTAL_DEDUCTION
+    for item in ordered:
+        base_points = max(0, int(item.get("points_deducted") or 0))
+        deducted = min(base_points, remaining_budget)
+        remaining_budget -= deducted
+
+        evidence = str(item.get("evidence") or "")
+        if base_points > 0 and deducted < base_points:
+            evidence += (
+                f" Deduction capped at -{deducted} pts (overall "
+                f"-{MAX_EMAIL_AUTH_TOTAL_DEDUCTION} pt email authentication category cap)."
+            )
+
+        findings.append(
+            Finding(
+                rule_id=str(item["rule_id"]),
+                category=str(item.get("category") or "Email Authentication"),
+                severity=str(item.get("severity") or "Info"),
+                points_deducted=deducted,
+                title=str(item.get("title") or ""),
+                evidence=evidence,
+                remediation=str(item.get("remediation") or ""),
+            )
+        )
+
+
 def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     """Evaluate collected scan artifacts and return deterministic score, grade, and findings."""
     findings: list[Finding] = []
@@ -678,6 +727,7 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     open_ports = scan_data.get("open_ports") or []
     cve_results = scan_data.get("cve_results") or {}
     takeover_results = scan_data.get("takeover_results") or {}
+    email_auth = scan_data.get("email_auth") or {}
 
     cdn_waf_detected = any(t.get("category") == "CDN/WAF" for t in tech_stack)
     waf_interference_suspected = cdn_waf_detected and _looks_like_waf_block(http_tls)
@@ -701,6 +751,7 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     )
     _evaluate_cve_findings(cve_results, findings)
     _evaluate_takeover_findings(takeover_results, findings)
+    _evaluate_email_auth(email_auth, findings)
 
     findings.sort(key=lambda f: (SEVERITY_ORDER.get(f.severity, 99), -f.points_deducted, f.rule_id))
 

@@ -226,6 +226,7 @@ def test_empty_subdomains_distinguishes_enumeration_failure_from_none_found() ->
         patch("scanner.runner.check_common_ports", return_value={"checked_ports": [80, 443], "open_ports": [], "errors": []}),
         patch("scanner.runner.run_passive_checks", return_value={"cookies": [], "exposed_paths": [], "notes": []}),
         patch("scanner.runner.lookup_cves_for_tech_stack", return_value={"cve_lookup_status": "ok", "matches": [], "notes": [], "errors": []}),
+        patch("scanner.runner.collect_email_auth", return_value={"email_auth_status": "skipped", "does_not_send_mail": False, "spf": {"status": "skipped"}, "dmarc": {"status": "skipped"}, "dkim": {"status": "skipped", "selectors_found": []}, "notes": [], "errors": []}),
     ):
         scan_result = run_scan("example.com", authorized=True, save_to_db=False)
 
@@ -412,6 +413,7 @@ def test_all_subdomains_failing_reports_unavailable_and_runner_runs_sequentially
         patch("scanner.runner.run_passive_checks", return_value={"cookies": [], "exposed_paths": [], "notes": []}),
         patch("scanner.runner.lookup_cves_for_tech_stack", return_value={"cve_lookup_status": "ok", "matches": [], "notes": [], "errors": []}),
         patch("scanner.runner.check_subdomain_takeovers", side_effect=fake_takeover),
+        patch("scanner.runner.collect_email_auth", return_value={"email_auth_status": "skipped", "does_not_send_mail": False, "spf": {"status": "skipped"}, "dmarc": {"status": "skipped"}, "dkim": {"status": "skipped", "selectors_found": []}, "notes": [], "errors": []}),
         patch("scanner.runner.score_posture", side_effect=fake_score),
     ):
         run_scan("example.com", authorized=True, save_to_db=False)
@@ -466,6 +468,7 @@ def test_skip_takeover_check_flag_in_cli_api_and_runner(tmp_path, monkeypatch) -
         patch("scanner.runner.check_common_ports", return_value={"checked_ports": [80, 443], "open_ports": [], "errors": []}),
         patch("scanner.runner.run_passive_checks", return_value={"cookies": [], "exposed_paths": [], "notes": []}),
         patch("scanner.runner.lookup_cves_for_tech_stack", return_value={"cve_lookup_status": "ok", "matches": [], "notes": [], "errors": []}),
+        patch("scanner.runner.collect_email_auth", return_value={"email_auth_status": "skipped", "does_not_send_mail": False, "spf": {"status": "skipped"}, "dmarc": {"status": "skipped"}, "dkim": {"status": "skipped", "selectors_found": []}, "notes": [], "errors": []}),
         patch("scanner.takeover_check.create_public_resolver") as mock_res,
     ):
         skipped_res = run_scan("example.com", authorized=True, save_to_db=False, skip_takeover_check=True)

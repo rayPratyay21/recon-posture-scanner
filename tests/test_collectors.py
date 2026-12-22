@@ -276,6 +276,7 @@ def test_runner_adaptive_timeouts_and_collector_notes_wiring() -> None:
         patch("scanner.runner.inspect_http_and_tls", side_effect=fake_http),
         patch("scanner.runner.check_common_ports", side_effect=fake_ports),
         patch("scanner.runner.run_passive_checks", side_effect=fake_passive),
+        patch("scanner.runner.collect_email_auth", return_value={"email_auth_status": "skipped", "does_not_send_mail": False, "spf": {"status": "skipped"}, "dmarc": {"status": "skipped"}, "dkim": {"status": "skipped", "selectors_found": []}, "notes": [], "errors": []}),
     ):
         result = run_scan("example.com", authorized=True, save_to_db=False)
 

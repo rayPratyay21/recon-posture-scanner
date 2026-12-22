@@ -25,6 +25,7 @@ from scanner.ai_advisor import DEFAULT_GEMINI_MODEL, generate_advisor_suggestion
 from scanner.cve_lookup import lookup_cves_for_tech_stack
 from scanner.db import save_scan
 from scanner.dns_recon import collect_dns_recon
+from scanner.email_auth import collect_email_auth
 from scanner.http_tls import inspect_http_and_tls
 from scanner.passive_checks import run_passive_checks
 from scanner.port_check import check_common_ports
@@ -65,6 +66,7 @@ def run_scan(
     allow_private: bool = False,
     skip_cve: bool = False,
     skip_takeover_check: bool = False,
+    skip_email_auth: bool = False,
     skip_advisor: bool = False,
     advisor_minimal: bool = False,
 ) -> dict[str, Any]:
@@ -89,16 +91,24 @@ def run_scan(
     is_ip = target_info["is_ip"]
     _block_private_targets(hostname, is_ip, allow_private)
 
-    with ThreadPoolExecutor(max_workers=min(4, MAX_WORKERS)) as pool:
+    with ThreadPoolExecutor(max_workers=min(5, MAX_WORKERS)) as pool:
         dns_future = pool.submit(collect_dns_recon, hostname, domain, is_ip, dns_lifetime, crt_timeout)
         whois_future = pool.submit(collect_whois, domain, is_ip, whois_timeout)
         http_future = pool.submit(inspect_http_and_tls, target_info, http_timeout)
         port_future = pool.submit(check_common_ports, hostname, port_timeout)
+        email_auth_future = pool.submit(
+            collect_email_auth,
+            domain,
+            is_ip,
+            dns_lifetime,
+            skip_email_auth,
+        )
 
         dns_result = dns_future.result()
         whois_result = whois_future.result()
         http_tls_result = http_future.result()
         port_result = port_future.result()
+        email_auth_result = email_auth_future.result()
 
     tech_stack = fingerprint_target(
         headers=http_tls_result.get("headers"),
@@ -143,6 +153,7 @@ def run_scan(
             "open_ports": port_result.get("open_ports") or [],
             "cve_results": cve_results,
             "takeover_results": takeover_results,
+            "email_auth": email_auth_result,
         }
     )
 
@@ -158,6 +169,8 @@ def run_scan(
     errors.extend(cve_results.get("errors") or [])
     errors.extend(takeover_results.get("notes") or [])
     errors.extend(takeover_results.get("errors") or [])
+    errors.extend(email_auth_result.get("notes") or [])
+    errors.extend(email_auth_result.get("errors") or [])
     errors.extend(port_result.get("errors") or [])
     errors = list(dict.fromkeys(errors))
 
@@ -177,6 +190,8 @@ def run_scan(
         "cve_results": cve_results,
         "takeover_check_status": takeover_results.get("takeover_check_status", "ok"),
         "takeover_results": takeover_results,
+        "email_auth_status": email_auth_result.get("email_auth_status", "ok"),
+        "email_auth": email_auth_result,
         "http_tls": http_tls_clean,
         "open_ports": port_result.get("open_ports") or [],
         "passive_checks": passive_checks,
@@ -249,6 +264,7 @@ def render_markdown_report(scan_result: dict[str, Any]) -> str:
         f"- Detected Technologies: {len(tech_stack)}",
         f"- CVE Lookup Status: {scan_result.get('cve_lookup_status') or 'unknown'}",
         f"- Subdomain Takeover Check Status: {scan_result.get('takeover_check_status') or 'unknown'}",
+        f"- Email Auth Status: {scan_result.get('email_auth_status') or 'unknown'}",
         f"- AI Advisor Status: {scan_result.get('advisor_status') or 'skipped_no_key'}",
         "",
         "## Findings & Remediation",
@@ -330,6 +346,39 @@ def render_markdown_report(scan_result: dict[str, Any]) -> str:
                 f"- **{cand.get('subdomain')}** -> `{cand.get('cname')}` "
                 f"({cand.get('service')}, signal: {cand.get('signal')})"
             )
+
+    email_auth = scan_result.get("email_auth") or {}
+    if email_auth:
+        spf_info = email_auth.get("spf") or {}
+        dmarc_info = email_auth.get("dmarc") or {}
+        dkim_info = email_auth.get("dkim") or {}
+        selectors_found = dkim_info.get("selectors_found") or []
+        dkim_summary = (
+            ", ".join(
+                f"{item.get('selector')}" + (f" ({item.get('key_type')})" if item.get("key_type") else "")
+                for item in selectors_found
+            )
+            if selectors_found
+            else (dkim_info.get("note") or "None found")
+        )
+        lines.extend(
+            [
+                "",
+                "## Email Authentication (SPF, DKIM, DMARC)",
+                f"- Status: {scan_result.get('email_auth_status') or email_auth.get('email_auth_status') or 'unknown'}",
+                f"- Mail Policy: {'Does not send mail' if email_auth.get('does_not_send_mail') else 'Sends mail / active domain'}",
+                f"- SPF: {spf_info.get('status') or 'unknown'}"
+                + (f" (`{spf_info.get('record')}`, lookups={spf_info.get('dns_lookup_count', 0)})" if spf_info.get("record") else ""),
+                f"- DMARC: {dmarc_info.get('status') or 'unknown'}"
+                + (f" (p={dmarc_info.get('policy')}, pct={dmarc_info.get('pct') if dmarc_info.get('pct') is not None else 100})" if dmarc_info.get("record") else ""),
+                f"- DKIM Selectors: {dkim_summary}",
+            ]
+        )
+        email_findings = [
+            f for f in findings if f.get("category") == "Email Authentication"
+        ]
+        if not email_findings and (scan_result.get("email_auth_status") or email_auth.get("email_auth_status")) == "ok":
+            lines.append("- Passing check: no email authentication deductions.")
 
     advisor_results = scan_result.get("advisor_results") or {}
     advisor_suggestions = advisor_results.get("suggestions") or []

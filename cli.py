@@ -48,6 +48,20 @@ def _print_terminal_summary(result: dict[str, Any]) -> None:
         f"checked={takeover.get('checked_count', 0)} | "
         f"candidates={len(takeover_candidates)}"
     )
+    email_auth = result.get("email_auth") or {}
+    if email_auth:
+        email_status = result.get("email_auth_status") or email_auth.get("email_auth_status") or "unknown"
+        spf_info = email_auth.get("spf") or {}
+        dmarc_info = email_auth.get("dmarc") or {}
+        dkim_info = email_auth.get("dkim") or {}
+        dkim_found = [item.get("selector") for item in (dkim_info.get("selectors_found") or []) if item.get("selector")]
+        mail_flag = "does-not-send-mail" if email_auth.get("does_not_send_mail") else "active"
+        print(
+            f" Email Auth          : status={email_status} ({mail_flag}) | "
+            f"spf={spf_info.get('policy') or spf_info.get('status') or 'unknown'} | "
+            f"dmarc={dmarc_info.get('policy') or dmarc_info.get('status') or 'unknown'} | "
+            f"dkim={','.join(dkim_found) if dkim_found else 'none'}"
+        )
     print("-" * 72)
     print(
         f" TLS / HTTPS         : https={http_tls.get('https_supported')} | "
@@ -159,6 +173,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip passive subdomain takeover detection on discovered crt.sh subdomains.",
     )
     parser.add_argument(
+        "--skip-email-auth",
+        action="store_true",
+        help="Skip passive SPF, DKIM, and DMARC DNS authentication checks.",
+    )
+    parser.add_argument(
         "--skip-advisor",
         action="store_true",
         help="Skip the optional Gemini AI 'what to do next' advisor.",
@@ -203,6 +222,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_private=args.allow_private,
             skip_cve=args.skip_cve,
             skip_takeover_check=args.skip_takeover_check,
+            skip_email_auth=args.skip_email_auth,
             skip_advisor=args.skip_advisor,
             advisor_minimal=args.advisor_minimal,
         )
