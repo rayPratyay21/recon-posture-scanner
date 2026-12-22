@@ -8,6 +8,7 @@ from typing import Any
 
 from scanner.caa_check import evaluate_caa_findings
 from scanner.email_auth import evaluate_email_auth_findings
+from scanner.hsts_preload import evaluate_hsts_preload_findings
 
 SENSITIVE_PORTS: dict[int, str] = {
     21: "FTP",
@@ -744,6 +745,32 @@ def _evaluate_caa(
         )
 
 
+def _evaluate_hsts_preload(
+    result: dict[str, Any] | None,
+    findings: list[Finding],
+) -> None:
+    """Evaluate HSTS preload status and header directives within the overall score cap."""
+    if not result or not isinstance(result, dict):
+        return
+
+    raw_findings = evaluate_hsts_preload_findings(result)
+    if not raw_findings:
+        return
+
+    for item in raw_findings:
+        findings.append(
+            Finding(
+                rule_id=str(item["rule_id"]),
+                category=str(item.get("category") or "TLS & Transport"),
+                severity=str(item.get("severity") or "Info"),
+                points_deducted=max(0, int(item.get("points_deducted") or 0)),
+                title=str(item.get("title") or ""),
+                evidence=str(item.get("evidence") or ""),
+                remediation=str(item.get("remediation") or ""),
+            )
+        )
+
+
 def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     """Evaluate collected scan artifacts and return deterministic score, grade, and findings."""
     findings: list[Finding] = []
@@ -757,6 +784,7 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     takeover_results = scan_data.get("takeover_results") or {}
     email_auth = scan_data.get("email_auth") or {}
     caa_results = scan_data.get("caa_results") or scan_data.get("caa") or {}
+    hsts_preload = scan_data.get("hsts_preload") or scan_data.get("hsts_preload_results") or {}
     dns_data = scan_data.get("dns")
 
     cdn_waf_detected = any(t.get("category") == "CDN/WAF" for t in tech_stack)
@@ -783,6 +811,7 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     _evaluate_takeover_findings(takeover_results, findings)
     _evaluate_email_auth(email_auth, findings)
     _evaluate_caa(caa_results, findings, dns_data=dns_data)
+    _evaluate_hsts_preload(hsts_preload, findings)
 
     findings.sort(key=lambda f: (SEVERITY_ORDER.get(f.severity, 99), -f.points_deducted, f.rule_id))
 

@@ -27,6 +27,7 @@ from scanner.cve_lookup import lookup_cves_for_tech_stack
 from scanner.db import save_scan
 from scanner.dns_recon import collect_dns_recon
 from scanner.email_auth import collect_email_auth
+from scanner.hsts_preload import collect_hsts_preload, format_preload_status_label
 from scanner.http_tls import inspect_http_and_tls
 from scanner.passive_checks import run_passive_checks
 from scanner.port_check import check_common_ports
@@ -69,6 +70,7 @@ def run_scan(
     skip_takeover_check: bool = False,
     skip_email_auth: bool = False,
     skip_caa: bool = False,
+    skip_hsts_preload: bool = False,
     skip_advisor: bool = False,
     advisor_minimal: bool = False,
 ) -> dict[str, Any]:
@@ -153,6 +155,14 @@ def run_scan(
         allow_private=allow_private,
     )
 
+    hsts_preload_result = collect_hsts_preload(
+        domain=domain,
+        http_tls_result=http_tls_result,
+        is_ip=is_ip,
+        timeout=http_timeout,
+        skip_hsts_preload=skip_hsts_preload,
+    )
+
     # Discard large HTML snippet before scoring/storage while keeping all parsed signals
     http_tls_clean = {k: v for k, v in http_tls_result.items() if k != "html_snippet"}
 
@@ -168,6 +178,7 @@ def run_scan(
             "takeover_results": takeover_results,
             "email_auth": email_auth_result,
             "caa_results": caa_result,
+            "hsts_preload": hsts_preload_result,
         }
     )
 
@@ -187,6 +198,8 @@ def run_scan(
     errors.extend(email_auth_result.get("errors") or [])
     errors.extend(caa_result.get("notes") or [])
     errors.extend(caa_result.get("errors") or [])
+    errors.extend(hsts_preload_result.get("notes") or [])
+    errors.extend(hsts_preload_result.get("errors") or [])
     errors.extend(port_result.get("errors") or [])
     errors = list(dict.fromkeys(errors))
 
@@ -210,6 +223,8 @@ def run_scan(
         "email_auth": email_auth_result,
         "caa_status": caa_result.get("caa_status", "ok"),
         "caa_results": caa_result,
+        "hsts_preload_status": hsts_preload_result.get("hsts_preload_status", "ok"),
+        "hsts_preload": hsts_preload_result,
         "http_tls": http_tls_clean,
         "open_ports": port_result.get("open_ports") or [],
         "passive_checks": passive_checks,
@@ -284,6 +299,7 @@ def render_markdown_report(scan_result: dict[str, Any]) -> str:
         f"- Subdomain Takeover Check Status: {scan_result.get('takeover_check_status') or 'unknown'}",
         f"- Email Auth Status: {scan_result.get('email_auth_status') or 'unknown'}",
         f"- CAA Check Status: {scan_result.get('caa_status') or 'unknown'}",
+        f"- HSTS Preload Status: {scan_result.get('hsts_preload_status') or 'unknown'}",
         f"- AI Advisor Status: {scan_result.get('advisor_status') or 'skipped_no_key'}",
         "",
         "## Findings & Remediation",
@@ -303,6 +319,8 @@ def render_markdown_report(scan_result: dict[str, Any]) -> str:
                 ]
             )
 
+    hsts_preload = scan_result.get("hsts_preload") or {}
+    hsts_preload_label = format_preload_status_label(hsts_preload.get("list_status"))
     lines.extend(
         [
             "## TLS & Transport",
@@ -311,6 +329,7 @@ def render_markdown_report(scan_result: dict[str, Any]) -> str:
             f"- Cipher Suite: {http_tls.get('cipher_suite') or 'N/A'}",
             f"- Certificate Status: {http_tls.get('cert_status')} (Valid until: {http_tls.get('cert_valid_until') or 'N/A'})",
             f"- HTTP -> HTTPS Redirect: {http_tls.get('http_redirects_to_https')}",
+            f"- HSTS Preload: {hsts_preload_label}",
             "",
             "## Domain WHOIS",
             f"- Registrar: {whois_info.get('registrar') or 'N/A'}",

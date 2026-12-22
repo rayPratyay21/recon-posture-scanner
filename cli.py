@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from scanner import AuthorizationRequiredError, InvalidTargetError, TIMEOUT_SECONDS
+from scanner.hsts_preload import format_preload_status_label
 from scanner.runner import render_markdown_report, run_scan
 
 
@@ -79,6 +80,9 @@ def _print_terminal_summary(result: dict[str, Any]) -> None:
         f"cert={http_tls.get('cert_status')} | "
         f"http->https={http_tls.get('http_redirects_to_https')}"
     )
+    hsts_preload = result.get("hsts_preload") or {}
+    hsts_preload_label = format_preload_status_label(hsts_preload.get("list_status"))
+    print(f"   HSTS preload: {hsts_preload_label}")
     print(
         f" Domain WHOIS        : registrar={whois_info.get('registrar') or 'N/A'} | "
         f"expires={whois_info.get('expiration_date') or 'N/A'} "
@@ -193,6 +197,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip passive CAA (Certification Authority Authorization) DNS checks.",
     )
     parser.add_argument(
+        "--skip-hsts-preload",
+        action="store_true",
+        help="Skip querying the public HSTS preload list (hstspreload.org).",
+    )
+    parser.add_argument(
         "--skip-advisor",
         action="store_true",
         help="Skip the optional Gemini AI 'what to do next' advisor.",
@@ -239,6 +248,7 @@ def main(argv: list[str] | None = None) -> int:
             skip_takeover_check=args.skip_takeover_check,
             skip_email_auth=args.skip_email_auth,
             skip_caa=args.skip_caa,
+            skip_hsts_preload=args.skip_hsts_preload,
             skip_advisor=args.skip_advisor,
             advisor_minimal=args.advisor_minimal,
         )

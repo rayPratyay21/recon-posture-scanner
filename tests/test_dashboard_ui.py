@@ -45,6 +45,7 @@ def test_index_html_has_skip_checkboxes_and_result_panels(tmp_path) -> None:
         "skipTakeoverCheck",
         "skipEmailAuthCheck",
         "skipCaaCheck",
+        "skipHstsPreloadCheck",
         "skipAdvisorCheck",
         "advisorMinimalCheck",
         "cdnWafIndicator",
@@ -68,6 +69,8 @@ def test_index_html_has_skip_checkboxes_and_result_panels(tmp_path) -> None:
         "caaStatusBadge",
         "caaCaveat",
         "caaResultsBody",
+        "hstsPreloadDetails",
+        "hstsPreloadValue",
     ):
         assert required_id in parser.by_id, f"Missing element #{required_id}"
 
@@ -91,10 +94,16 @@ def test_index_html_has_skip_checkboxes_and_result_panels(tmp_path) -> None:
     assert attrs_caa.get("type") == "checkbox"
     assert "checked" not in attrs_caa
 
+    tag_hsts, attrs_hsts = parser.by_id["skipHstsPreloadCheck"]
+    assert tag_hsts == "input"
+    assert attrs_hsts.get("type") == "checkbox"
+    assert "checked" not in attrs_hsts
+
     assert "Skip CVE lookup" in html
     assert "Skip subdomain takeover check" in html
     assert "Skip email auth check" in html
     assert "Skip CAA check" in html
+    assert "Skip HSTS preload check" in html
 
 
 def test_app_js_keeps_advisor_module_actions_and_never_uses_unescaped_innerhtml() -> None:
@@ -124,6 +133,7 @@ def test_app_js_keeps_advisor_module_actions_and_never_uses_unescaped_innerhtml(
             "takeoverCaveat",
             "emailAuth",
             "caa",
+            "hstsPreload",
             "assistant",
         ):
             assert forbidden_target not in line
@@ -323,11 +333,13 @@ function collectLinks(node, out = []) {
   const skipTakeoverCheck = byId.get("skipTakeoverCheck");
   const skipEmailAuthCheck = byId.get("skipEmailAuthCheck");
   const skipCaaCheck = byId.get("skipCaaCheck");
+  const skipHstsPreloadCheck = byId.get("skipHstsPreloadCheck");
 
   assert.equal(skipCveCheck.checked, false);
   assert.equal(skipTakeoverCheck.checked, false);
   assert.equal(skipEmailAuthCheck.checked, false);
   assert.equal(skipCaaCheck.checked, false);
+  assert.equal(skipHstsPreloadCheck.checked, false);
 
   authorizedCheck.checked = true;
   targetInput.value = "example.com";
@@ -422,6 +434,7 @@ function collectLinks(node, out = []) {
   assert.equal(sent1.skip_takeover_check, false);
   assert.equal(sent1.skip_email_auth, false);
   assert.equal(sent1.skip_caa, false);
+  assert.equal(sent1.skip_hsts_preload, false);
 
   // CDN/WAF badge and signals shown, not added to findings
   const cdnWafIndicator = byId.get("cdnWafIndicator");
@@ -687,9 +700,10 @@ function collectLinks(node, out = []) {
   assert.match(caaBody.textContent, /deny all/);
   assert.match(caaBody.textContent, /0 issue ";"/);
 
-  // 8) CAA No CAA record + Skip email auth & Skip CAA toggles send skip_email_auth / skip_caa
+  // 8) CAA No CAA record + Skip email auth, Skip CAA, Skip HSTS preload toggles
   skipEmailAuthCheck.checked = true;
   skipCaaCheck.checked = true;
+  skipHstsPreloadCheck.checked = true;
   nextScanResponse = {
     ...nextScanResponse,
     scan_id: 17,
@@ -705,6 +719,16 @@ function collectLinks(node, out = []) {
       notes: [],
       errors: [],
     },
+    hsts_preload_status: "skipped",
+    hsts_preload: {
+      hsts_preload_status: "skipped",
+      list_status: "unknown",
+      header_present: false,
+      header_value: null,
+      max_age_valid: false,
+      include_subdomains: false,
+      preload: false,
+    },
   };
   await scanForm.dispatch("submit");
 
@@ -712,10 +736,62 @@ function collectLinks(node, out = []) {
   const skipSent = JSON.parse(skipPost.opts.body);
   assert.equal(skipSent.skip_email_auth, true);
   assert.equal(skipSent.skip_caa, true);
+  assert.equal(skipSent.skip_hsts_preload, true);
   assert.equal(byId.get("emailAuthStatusBadge").textContent, "not checked");
   assert.match(emailBody.textContent, /not checked/);
   assert.equal(byId.get("caaPolicyBadge").classList.contains("hidden"), false);
   assert.equal(byId.get("caaPolicyBadge").textContent, "No CAA record");
+  assert.match(byId.get("hstsPreloadValue").textContent, /unknown/);
+
+  // 9) TLS panel HSTS preload row: preloaded vs not preloaded (short max-age + XSS header escaping)
+  skipHstsPreloadCheck.checked = false;
+  nextScanResponse = {
+    ...nextScanResponse,
+    scan_id: 18,
+    hsts_preload_status: "ok",
+    hsts_preload: {
+      hsts_preload_status: "ok",
+      list_status: "preloaded",
+      header_present: true,
+      header_value: "max-age=31536000; includeSubDomains; preload",
+      max_age: 31536000,
+      max_age_valid: true,
+      include_subdomains: true,
+      preload: true,
+    },
+  };
+  await scanForm.dispatch("submit");
+  const hstsValEl = byId.get("hstsPreloadValue");
+  assert.equal(hstsValEl.innerHTML, "");
+  assert.match(hstsValEl.textContent, /preloaded/);
+  assert.match(hstsValEl.textContent, /max-age >= 31536000: present/);
+  assert.match(hstsValEl.textContent, /includeSubDomains: present/);
+  assert.match(hstsValEl.textContent, /preload: present/);
+
+  const xssHsts = 'max-age=60; <img src=x onerror="alert(1)">';
+  nextScanResponse = {
+    ...nextScanResponse,
+    scan_id: 19,
+    hsts_preload_status: "ok",
+    hsts_preload: {
+      hsts_preload_status: "ok",
+      list_status: "not_preloaded",
+      header_present: true,
+      header_value: xssHsts,
+      max_age: 60,
+      max_age_valid: false,
+      include_subdomains: false,
+      preload: false,
+    },
+  };
+  await scanForm.dispatch("submit");
+  assert.equal(hstsValEl.innerHTML, "");
+  assert.match(hstsValEl.textContent, /not preloaded/);
+  assert.match(hstsValEl.textContent, /Short max-age \(60s < 300s\)/);
+  assert.equal(hstsValEl.textContent.includes(xssHsts), true);
+  assert.match(hstsValEl.textContent, /max-age >= 31536000: missing/);
+  assert.match(hstsValEl.textContent, /includeSubDomains: missing/);
+  assert.match(hstsValEl.textContent, /preload: missing/);
 
   console.log("ALL_JS_DASHBOARD_ASSERTIONS_PASSED");
 })().catch((err) => {
@@ -781,6 +857,7 @@ def test_api_scan_accepts_skip_cve_and_skip_takeover_flags_on_and_off(tmp_path, 
         patch("scanner.runner.run_passive_checks", return_value=passive_stub),
         patch("scanner.runner.collect_email_auth", return_value={"email_auth_status": "skipped", "does_not_send_mail": False, "spf": {"status": "skipped"}, "dmarc": {"status": "skipped"}, "dkim": {"status": "skipped", "selectors_found": []}, "notes": [], "errors": []}),
         patch("scanner.runner.collect_caa", return_value={"caa_status": "skipped", "notes": [], "errors": []}),
+        patch("scanner.runner.collect_hsts_preload", return_value={"hsts_preload_status": "skipped", "list_status": "unknown", "notes": [], "errors": []}),
         patch(
             "scanner.runner.lookup_cves_for_tech_stack",
             side_effect=lambda **kwargs: (
@@ -807,6 +884,7 @@ def test_api_scan_accepts_skip_cve_and_skip_takeover_flags_on_and_off(tmp_path, 
                 "skip_takeover_check": True,
                 "skip_email_auth": True,
                 "skip_caa": True,
+                "skip_hsts_preload": True,
                 "skip_advisor": True,
             },
         )
@@ -816,6 +894,7 @@ def test_api_scan_accepts_skip_cve_and_skip_takeover_flags_on_and_off(tmp_path, 
         assert body_on["takeover_check_status"] == "skipped"
         assert body_on["email_auth_status"] == "skipped"
         assert body_on["caa_status"] == "skipped"
+        assert body_on["hsts_preload_status"] == "skipped"
         assert body_on["score"]["cdn_waf_detected"] is True
         assert body_on["http_tls"]["waf_signals"] == ["HTTP 403"]
 
@@ -828,6 +907,7 @@ def test_api_scan_accepts_skip_cve_and_skip_takeover_flags_on_and_off(tmp_path, 
                 "skip_takeover_check": False,
                 "skip_email_auth": False,
                 "skip_caa": False,
+                "skip_hsts_preload": False,
                 "skip_advisor": True,
             },
         )

@@ -24,6 +24,7 @@
   const skipTakeoverCheck = document.getElementById("skipTakeoverCheck");
   const skipEmailAuthCheck = document.getElementById("skipEmailAuthCheck");
   const skipCaaCheck = document.getElementById("skipCaaCheck");
+  const skipHstsPreloadCheck = document.getElementById("skipHstsPreloadCheck");
   const skipAdvisorCheck = document.getElementById("skipAdvisorCheck");
   const advisorMinimalCheck = document.getElementById("advisorMinimalCheck");
   const runScanBtn = document.getElementById("runScanBtn");
@@ -49,6 +50,7 @@
   const caaStatusBadge = document.getElementById("caaStatusBadge");
   const caaCaveat = document.getElementById("caaCaveat");
   const caaResultsBody = document.getElementById("caaResultsBody");
+  const hstsPreloadValue = document.getElementById("hstsPreloadValue");
   const advisorPanel = document.getElementById("advisorPanel");
   const advisorStatusBadge = document.getElementById("advisorStatusBadge");
   const advisorNotice = document.getElementById("advisorNotice");
@@ -450,6 +452,93 @@
       .join("");
   }
 
+  function formatHstsPreloadLabel(listStatus) {
+    const norm = String(listStatus || "").trim().toLowerCase();
+    if (norm === "preloaded") return "preloaded";
+    if (norm === "pending") return "pending";
+    if (norm === "not_preloaded" || norm === "not preloaded") return "not preloaded";
+    return "unknown";
+  }
+
+  function renderHstsPreloadRow(scan) {
+    if (!hstsPreloadValue) return;
+    hstsPreloadValue.replaceChildren();
+
+    const preload = (scan && scan.hsts_preload) || {};
+    const collectorStatus = String(
+      (scan && scan.hsts_preload_status) || preload.hsts_preload_status || "unknown"
+    ).trim().toLowerCase();
+    const label = formatHstsPreloadLabel(preload.list_status);
+
+    const summary = document.createElement("div");
+    summary.className = "hsts-preload-summary";
+
+    const statusBadge = document.createElement("span");
+    statusBadge.className = label === "preloaded"
+      ? "badge badge-ok"
+      : label === "pending"
+        ? "badge badge-info"
+        : label === "not preloaded"
+          ? (preload.meets_requirements ? "badge badge-low" : "badge badge-medium")
+          : (collectorStatus === "unavailable" ? "badge badge-medium" : "badge badge-info");
+    statusBadge.textContent = label;
+    summary.appendChild(statusBadge);
+
+    if (collectorStatus === "skipped" || collectorStatus === "skipped_ip") {
+      const hint = document.createElement("span");
+      hint.className = "muted";
+      hint.textContent = collectorStatus === "skipped" ? "(skipped)" : "(IP literal skipped)";
+      summary.appendChild(hint);
+    } else if (preload.from_cache) {
+      const hint = document.createElement("span");
+      hint.className = "muted";
+      hint.textContent = "(cached 24h)";
+      summary.appendChild(hint);
+    }
+
+    const maxAge = preload.max_age !== null && preload.max_age !== undefined
+      ? Number(preload.max_age)
+      : null;
+    if (preload.header_present && maxAge !== null && maxAge < 300) {
+      const shortBadge = document.createElement("span");
+      shortBadge.className = "badge badge-medium";
+      shortBadge.textContent = `Short max-age (${maxAge}s < 300s)`;
+      summary.appendChild(shortBadge);
+    }
+
+    hstsPreloadValue.appendChild(summary);
+
+    const rawHeader = preload.header_value
+      || (scan && scan.http_tls && scan.http_tls.security_headers && scan.http_tls.security_headers["Strict-Transport-Security"])
+      || null;
+    if (rawHeader) {
+      const code = document.createElement("code");
+      code.className = "record-code";
+      code.textContent = String(rawHeader);
+      hstsPreloadValue.appendChild(code);
+    } else {
+      const missingHeader = document.createElement("div");
+      missingHeader.className = "muted";
+      missingHeader.textContent = "Strict-Transport-Security header: missing";
+      hstsPreloadValue.appendChild(missingHeader);
+    }
+
+    const directivesWrap = document.createElement("div");
+    directivesWrap.className = "hsts-directives";
+    const checks = [
+      ["max-age >= 31536000", Boolean(preload.max_age_valid)],
+      ["includeSubDomains", Boolean(preload.include_subdomains)],
+      ["preload", Boolean(preload.preload)],
+    ];
+    for (const [name, present] of checks) {
+      const pill = document.createElement("span");
+      pill.className = present ? "badge badge-ok" : "badge badge-medium";
+      pill.textContent = `${name}: ${present ? "present" : "missing"}`;
+      directivesWrap.appendChild(pill);
+    }
+    hstsPreloadValue.appendChild(directivesWrap);
+  }
+
   function renderHttpAndTls(scan) {
     const tls = scan.http_tls || {};
     const tlsEl = document.getElementById("tlsDetails");
@@ -474,6 +563,7 @@
     tlsEl.innerHTML = tlsRows
       .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`)
       .join("");
+    renderHstsPreloadRow(scan);
 
     const headersList = document.getElementById("headersChecklist");
     const secHeaders = tls.security_headers || {};
@@ -1892,6 +1982,7 @@
           skip_takeover_check: Boolean(skipTakeoverCheck && skipTakeoverCheck.checked),
           skip_email_auth: Boolean(skipEmailAuthCheck && skipEmailAuthCheck.checked),
           skip_caa: Boolean(skipCaaCheck && skipCaaCheck.checked),
+          skip_hsts_preload: Boolean(skipHstsPreloadCheck && skipHstsPreloadCheck.checked),
           skip_advisor: Boolean(skipAdvisorCheck && skipAdvisorCheck.checked),
           advisor_minimal: Boolean(advisorMinimalCheck && advisorMinimalCheck.checked),
           ...extraOptions,

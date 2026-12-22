@@ -134,6 +134,7 @@ def create_app(db_path: str | None = None) -> Flask:
         skip_takeover_check = payload.get("skip_takeover_check") is True
         skip_email_auth = payload.get("skip_email_auth") is True
         skip_caa = payload.get("skip_caa") is True
+        skip_hsts_preload = payload.get("skip_hsts_preload") is True
         skip_advisor = payload.get("skip_advisor") is True
         advisor_minimal = payload.get("advisor_minimal") is True
 
@@ -164,6 +165,7 @@ def create_app(db_path: str | None = None) -> Flask:
                 skip_takeover_check=skip_takeover_check,
                 skip_email_auth=skip_email_auth,
                 skip_caa=skip_caa,
+                skip_hsts_preload=skip_hsts_preload,
                 skip_advisor=skip_advisor,
                 advisor_minimal=advisor_minimal,
             )

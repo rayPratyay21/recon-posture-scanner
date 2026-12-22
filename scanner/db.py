@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS scans (
     email_auth_json TEXT,
     caa_status TEXT,
     caa_results_json TEXT,
+    hsts_preload_status TEXT,
+    hsts_preload_json TEXT,
     advisor_status TEXT,
     advisor_results_json TEXT
 );
@@ -135,6 +137,8 @@ _SCANS_TABLE_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("email_auth_json", "TEXT"),
     ("caa_status", "TEXT"),
     ("caa_results_json", "TEXT"),
+    ("hsts_preload_status", "TEXT"),
+    ("hsts_preload_json", "TEXT"),
     ("advisor_status", "TEXT"),
     ("advisor_results_json", "TEXT"),
 )
@@ -182,8 +186,9 @@ def save_scan(scan_result: dict[str, Any], db_path: str | None = None) -> int:
                 takeover_check_status, takeover_results_json,
                 email_auth_status, email_auth_json,
                 caa_status, caa_results_json,
+                hsts_preload_status, hsts_preload_json,
                 advisor_status, advisor_results_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 scan_result["target"],
@@ -208,6 +213,8 @@ def save_scan(scan_result: dict[str, Any], db_path: str | None = None) -> int:
                 json.dumps(scan_result.get("email_auth") or {}),
                 scan_result.get("caa_status"),
                 json.dumps(scan_result.get("caa_results") or {}),
+                scan_result.get("hsts_preload_status"),
+                json.dumps(scan_result.get("hsts_preload") or {}),
                 scan_result.get("advisor_status"),
                 json.dumps(scan_result.get("advisor_results") or {}),
             ),
@@ -416,6 +423,8 @@ def get_scan(scan_id: int, db_path: str | None = None) -> dict[str, Any] | None:
         "email_auth": json.loads(scan_row["email_auth_json"]) if scan_row["email_auth_json"] else {},
         "caa_status": scan_row["caa_status"],
         "caa_results": json.loads(scan_row["caa_results_json"]) if scan_row["caa_results_json"] else {},
+        "hsts_preload_status": scan_row["hsts_preload_status"],
+        "hsts_preload": json.loads(scan_row["hsts_preload_json"]) if scan_row["hsts_preload_json"] else {},
         "advisor_status": scan_row["advisor_status"],
         "advisor_results": json.loads(scan_row["advisor_results_json"]) if scan_row["advisor_results_json"] else {},
         "score": {

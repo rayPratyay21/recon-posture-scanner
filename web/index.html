@@ -93,6 +93,10 @@
               <span>Skip CAA check</span>
             </label>
             <label class="option-checkbox">
+              <input type="checkbox" id="skipHstsPreloadCheck" />
+              <span>Skip HSTS preload check</span>
+            </label>
+            <label class="option-checkbox">
               <input type="checkbox" id="skipAdvisorCheck" />
               <span>Skip AI Advisor</span>
             </label>
@@ -354,6 +358,10 @@
             <div class="card">
               <h3>TLS Certificate &amp; Transport</h3>
               <dl id="tlsDetails" class="kv-list"></dl>
+              <dl id="hstsPreloadDetails" class="kv-list hsts-preload-row">
+                <dt>HSTS Preload</dt>
+                <dd id="hstsPreloadValue"></dd>
+              </dl>
             </div>
             <div class="card">
               <h3>Security Headers &amp; Server Banners</h3>
