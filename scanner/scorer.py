@@ -26,6 +26,8 @@ SEVERITY_ORDER: dict[str, int] = {
 _VERSION_IN_HEADER_RE = re.compile(r"/\d+(?:\.\d+)*|\b\d+\.\d+(?:\.\d+)*\b")
 MAX_CVES_PER_TECH: int = 5
 MAX_CVE_TOTAL_DEDUCTION: int = 40
+TAKEOVER_POINTS_PER_CANDIDATE: int = 15
+MAX_TAKEOVER_TOTAL_DEDUCTION: int = 45
 _WAF_BLOCK_ERROR_SIGNATURES: tuple[str, ...] = (
     "handshake failure",
     "handshake_failure",
@@ -577,6 +579,94 @@ def _evaluate_cve_findings(cve_results: dict[str, Any] | None, findings: list[Fi
         )
 
 
+def _evaluate_takeover_findings(
+    takeover_results: dict[str, Any] | None,
+    findings: list[Finding],
+) -> None:
+    if not takeover_results or not isinstance(takeover_results, dict):
+        return
+
+    raw_candidates = takeover_results.get("candidates") or []
+    if not isinstance(raw_candidates, list):
+        return
+
+    deduped: dict[str, dict[str, Any]] = {}
+    for item in raw_candidates:
+        if not isinstance(item, dict):
+            continue
+        subdomain = str(item.get("subdomain") or "").strip().lower().rstrip(".")
+        cname = str(item.get("cname") or "").strip().lower().rstrip(".")
+        service = str(item.get("service") or "").strip()
+        signature = str(item.get("signature") or "").strip()
+        signal = str(item.get("signal") or "").strip().lower()
+        nxdomain = bool(item.get("nxdomain", False)) or signal == "nxdomain"
+        http_match = signal == "http_fingerprint" or item.get("http_status") is not None
+
+        if not subdomain or not cname or not service or not (nxdomain or http_match):
+            continue
+
+        if subdomain not in deduped:
+            deduped[subdomain] = {
+                "subdomain": subdomain,
+                "cname": cname,
+                "service": service,
+                "signature": signature,
+                "nxdomain": nxdomain,
+                "http_status": item.get("http_status"),
+            }
+
+    remaining_budget = MAX_TAKEOVER_TOTAL_DEDUCTION
+    for sub in sorted(deduped):
+        cand = deduped[sub]
+        deducted = min(TAKEOVER_POINTS_PER_CANDIDATE, remaining_budget)
+        remaining_budget -= deducted
+
+        service = cand["service"]
+        cname = cand["cname"]
+        signature = cand["signature"]
+        sig_label = signature or "N/A"
+        if cand["nxdomain"]:
+            signal_detail = (
+                f"CNAME {cname} matches {service} (signature: '{sig_label}') "
+                "and target resolution returned NXDOMAIN."
+            )
+        else:
+            status_label = (
+                f"HTTP {cand['http_status']}" if cand["http_status"] is not None else "HTTP response"
+            )
+            signal_detail = (
+                f"CNAME {cname} matches {service} and {status_label} "
+                f"matched unclaimed fingerprint signature '{sig_label}'."
+            )
+
+        cap_note = (
+            f" Deduction capped at -{deducted} pts (overall -{MAX_TAKEOVER_TOTAL_DEDUCTION} pt "
+            "subdomain takeover category cap)."
+            if deducted < TAKEOVER_POINTS_PER_CANDIDATE
+            else ""
+        )
+
+        safe_sub = re.sub(r"[^A-Z0-9]+", "_", sub.upper()).strip("_") or "SUBDOMAIN"
+        findings.append(
+            Finding(
+                rule_id=f"TAKEOVER_{safe_sub}",
+                category="Subdomain Takeover",
+                severity="High",
+                points_deducted=deducted,
+                title=f"Potential subdomain takeover on {sub} ({service})",
+                evidence=(
+                    f"{signal_detail} "
+                    "This is a fingerprint-based heuristic and should be manually verified before action."
+                    f"{cap_note}"
+                ),
+                remediation=(
+                    f"Remove the dangling DNS CNAME record for {sub} (-> {cname}), "
+                    f"or re-provision/reclaim the resource through your own legitimate {service} account."
+                ),
+            )
+        )
+
+
 def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     """Evaluate collected scan artifacts and return deterministic score, grade, and findings."""
     findings: list[Finding] = []
@@ -587,6 +677,7 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     passive_checks = scan_data.get("passive_checks") or {}
     open_ports = scan_data.get("open_ports") or []
     cve_results = scan_data.get("cve_results") or {}
+    takeover_results = scan_data.get("takeover_results") or {}
 
     cdn_waf_detected = any(t.get("category") == "CDN/WAF" for t in tech_stack)
     waf_interference_suspected = cdn_waf_detected and _looks_like_waf_block(http_tls)
@@ -609,6 +700,7 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
         waf_interference_suspected=waf_interference_suspected,
     )
     _evaluate_cve_findings(cve_results, findings)
+    _evaluate_takeover_findings(takeover_results, findings)
 
     findings.sort(key=lambda f: (SEVERITY_ORDER.get(f.severity, 99), -f.points_deducted, f.rule_id))
 

@@ -45,6 +45,13 @@ Then open `http://127.0.0.1:5000` in your browser, enter an authorized target, c
 pytest -v
 ```
 
+## Optional Gemini AI Advisor & Privacy Notice
+
+- **Opt-in only:** If `GEMINI_API_KEY` is unset (or `--skip-advisor` / `skip_advisor: true` is passed), the advisor is a no-op (`advisor_status: "skipped_no_key"` / `"skipped"`) and the rest of the scanner works identically.
+- **Configuration:** Place `GEMINI_API_KEY=...` in a gitignored `.env` file at the project root (never commit `.env` or hardcode keys in source files).
+- **Privacy Notice:** Enabling the advisor sends completed scan telemetry (HTTP headers, server banners, detected technology stack, and findings) to Google's Gemini API. For sensitive or client-authorized engagements, pass `--advisor-minimal` (or `advisor_minimal: true` via `/api/scan`) to redact raw headers, server banners, WHOIS strings, and evidence text—sending only structured fields (CVE IDs, finding titles/rule IDs, severities, scores, and module statuses).
+- **Human-in-the-loop only:** The advisor returns structured recommendations and never automatically runs scans or changes scan parameters.
+
 ## Deterministic Scoring Rubric (0–100)
 
 - **Baseline:** `100` (clamped between `0` and `100`)

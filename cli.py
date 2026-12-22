@@ -8,6 +8,10 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
 from scanner import AuthorizationRequiredError, InvalidTargetError, TIMEOUT_SECONDS
 from scanner.runner import render_markdown_report, run_scan
 
@@ -31,10 +35,18 @@ def _print_terminal_summary(result: dict[str, Any]) -> None:
         f" Security Score      : {score['posture_score']}/100 "
         f"(Grade {score['grade']} | Risk: {score['risk_level']} | Exposure: {score['exposure_risk_score']}/100)"
     )
+    takeover = result.get("takeover_results") or {}
+    takeover_status = result.get("takeover_check_status") or takeover.get("takeover_check_status") or "unknown"
+    takeover_candidates = takeover.get("candidates") or []
     print(
         f" Summary Counts      : {score['findings_count']} findings | "
         f"{len(dns.get('subdomains') or [])} subdomains | "
         f"{len(open_ports)} open ports | {len(tech_stack)} technologies"
+    )
+    print(
+        f" Takeover Check      : status={takeover_status} | "
+        f"checked={takeover.get('checked_count', 0)} | "
+        f"candidates={len(takeover_candidates)}"
     )
     print("-" * 72)
     print(
@@ -80,6 +92,17 @@ def _print_terminal_summary(result: dict[str, Any]) -> None:
         print(" COLLECTOR NOTES / NON-FATAL WARNINGS:")
         for err in result["errors"]:
             print(f"  - {err}")
+
+    advisor = result.get("advisor_results") or {}
+    advisor_suggestions = advisor.get("suggestions") or []
+    if advisor_suggestions:
+        print("-" * 72)
+        print(" SUGGESTED NEXT STEPS (AI ADVISOR - ADVISORY ONLY):")
+        for idx, item in enumerate(advisor_suggestions, start=1):
+            mod = item.get("maps_to_module") or "manual"
+            tier = item.get("risk_tier") or "passive"
+            print(f"  {idx}. [{tier.upper()} | {mod}] {item.get('suggestion')}")
+            print(f"     Rationale: {item.get('rationale')}")
     print("=" * 72)
 
 
@@ -131,6 +154,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip NVD CVE cross-referencing for detected technologies.",
     )
     parser.add_argument(
+        "--skip-takeover-check",
+        action="store_true",
+        help="Skip passive subdomain takeover detection on discovered crt.sh subdomains.",
+    )
+    parser.add_argument(
+        "--skip-advisor",
+        action="store_true",
+        help="Skip the optional Gemini AI 'what to do next' advisor.",
+    )
+    parser.add_argument(
+        "--advisor-minimal",
+        action="store_true",
+        help="Redact raw headers, banners, and evidence strings before sending scan data to Gemini.",
+    )
+    parser.add_argument(
         "--timeout",
         type=float,
         default=TIMEOUT_SECONDS,
@@ -164,6 +202,9 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
             allow_private=args.allow_private,
             skip_cve=args.skip_cve,
+            skip_takeover_check=args.skip_takeover_check,
+            skip_advisor=args.skip_advisor,
+            advisor_minimal=args.advisor_minimal,
         )
     except (AuthorizationRequiredError, InvalidTargetError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

@@ -14,11 +14,48 @@
   const scanForm = document.getElementById("scanForm");
   const targetInput = document.getElementById("targetInput");
   const authorizedCheck = document.getElementById("authorizedCheck");
+  const skipAdvisorCheck = document.getElementById("skipAdvisorCheck");
+  const advisorMinimalCheck = document.getElementById("advisorMinimalCheck");
   const runScanBtn = document.getElementById("runScanBtn");
   const scanSpinner = document.getElementById("scanSpinner");
   const statusBanner = document.getElementById("statusBanner");
   const emptyState = document.getElementById("emptyState");
   const dashboardBody = document.getElementById("dashboardBody");
+  const advisorPanel = document.getElementById("advisorPanel");
+  const advisorStatusBadge = document.getElementById("advisorStatusBadge");
+  const advisorNotice = document.getElementById("advisorNotice");
+  const advisorSuggestionsList = document.getElementById("advisorSuggestionsList");
+
+  const ADVISOR_MODULE_ACTIONS = {
+    cve_lookup: {
+      label: "Re-run Scan with CVE Lookup",
+      payload: { skip_cve: false },
+    },
+    takeover_check: {
+      label: "Re-run Scan with Takeover Check",
+      payload: { skip_takeover_check: false },
+    },
+    dns_recon: {
+      label: "Re-run Scan (Retry DNS & crt.sh)",
+      payload: {},
+    },
+    http_tls: {
+      label: "Re-run Scan (HTTP & TLS Check)",
+      payload: {},
+    },
+    passive_checks: {
+      label: "Re-run Scan (Passive Checks)",
+      payload: {},
+    },
+    port_check: {
+      label: "Re-run Scan (Common Ports Check)",
+      payload: {},
+    },
+    whois_recon: {
+      label: "Re-run Scan (WHOIS & DNSSEC)",
+      payload: {},
+    },
+  };
   const historyList = document.getElementById("historyList");
   const refreshHistoryBtn = document.getElementById("refreshHistoryBtn");
   const exportJsonBtn = document.getElementById("exportJsonBtn");
@@ -433,6 +470,78 @@
     }
   }
 
+  function renderAdvisorPanel(scan) {
+    const status = scan.advisor_status || (scan.advisor_results && scan.advisor_results.advisor_status) || "skipped_no_key";
+    const advisor = scan.advisor_results || {};
+    const suggestions = Array.isArray(advisor.suggestions) ? advisor.suggestions : [];
+
+    advisorPanel.classList.remove("hidden");
+    const badgeClass = status === "ok"
+      ? "badge-ok"
+      : status === "unavailable"
+        ? "badge-medium"
+        : "badge-info";
+    advisorStatusBadge.className = `badge ${badgeClass}`;
+    advisorStatusBadge.textContent = status;
+
+    if (status === "skipped_no_key") {
+      advisorNotice.textContent =
+        "AI advisor disabled (no GEMINI_API_KEY configured). Core posture scanning runs identically without it.";
+      advisorSuggestionsList.innerHTML = "";
+      return;
+    }
+
+    if (status === "skipped") {
+      advisorNotice.textContent = "AI advisor was skipped for this scan.";
+      advisorSuggestionsList.innerHTML = "";
+      return;
+    }
+
+    if (status === "unavailable") {
+      advisorNotice.textContent =
+        "AI advisor was unavailable (timeout, rate limit, or invalid response). Posture results above are unaffected.";
+      advisorSuggestionsList.innerHTML = "";
+      return;
+    }
+
+    const privacyHint = advisor.minimal_mode
+      ? "Minimal privacy mode was active (raw headers/banners redacted)."
+      : "Advisory only — suggestions never execute automatically.";
+    advisorNotice.textContent = privacyHint;
+
+    if (!suggestions.length) {
+      advisorSuggestionsList.innerHTML = `<p class="empty-hint">No additional follow-up steps suggested.</p>`;
+      return;
+    }
+
+    advisorSuggestionsList.innerHTML = suggestions
+      .map((item) => {
+        const mod = typeof item.maps_to_module === "string" ? item.maps_to_module : null;
+        const actionMeta = mod && Object.prototype.hasOwnProperty.call(ADVISOR_MODULE_ACTIONS, mod)
+          ? ADVISOR_MODULE_ACTIONS[mod]
+          : null;
+        const tier = String(item.risk_tier || "passive").toLowerCase() === "active" ? "active" : "passive";
+        const tierBadge = tier === "active"
+          ? `<span class="badge badge-medium">active</span>`
+          : `<span class="badge badge-info">passive</span>`;
+        const modBadge = mod ? `<span class="badge badge-low mono">${escapeHtml(mod)}</span>` : `<span class="badge badge-info">manual</span>`;
+        const actionButton = actionMeta
+          ? `<button type="button" class="secondary-btn advisor-action-btn" data-advisor-module="${escapeHtml(mod)}">${escapeHtml(actionMeta.label)}</button>`
+          : "";
+
+        return `
+          <article class="advisor-item">
+            <div class="advisor-item-head">
+              <div class="advisor-badges">${tierBadge} ${modBadge}</div>
+            </div>
+            <div class="advisor-suggestion">${escapeHtml(item.suggestion)}</div>
+            <div class="muted advisor-rationale">${escapeHtml(item.rationale)}</div>
+            ${actionButton ? `<div class="advisor-actions">${actionButton}</div>` : ""}
+          </article>`;
+      })
+      .join("");
+  }
+
   function renderScan(scan) {
     activeScan = scan;
     emptyState.classList.add("hidden");
@@ -441,6 +550,7 @@
     exportMdBtn.disabled = false;
 
     renderOverview(scan);
+    renderAdvisorPanel(scan);
     renderFindingsTable(scan);
     renderSubdomainsAndDns(scan);
     renderWhoisAndTech(scan);
@@ -509,11 +619,9 @@
     }
   }
 
-  scanForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
+  async function executeScan(target, extraOptions = {}) {
     hideBanner();
 
-    const target = targetInput.value.trim();
     if (!authorizedCheck.checked) {
       showBanner(
         "Authorization confirmation is required. Check the confirmation box before running a scan.",
@@ -531,7 +639,13 @@
       const resp = await fetch("/api/scan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target, authorized: true }),
+        body: JSON.stringify({
+          target,
+          authorized: true,
+          skip_advisor: Boolean(skipAdvisorCheck && skipAdvisorCheck.checked),
+          advisor_minimal: Boolean(advisorMinimalCheck && advisorMinimalCheck.checked),
+          ...extraOptions,
+        }),
       });
       const data = await resp.json();
       if (!resp.ok) {
@@ -545,6 +659,20 @@
     } finally {
       setLoading(false);
     }
+  }
+
+  scanForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    await executeScan(targetInput.value.trim());
+  });
+
+  advisorSuggestionsList.addEventListener("click", async (event) => {
+    const btn = event.target.closest("[data-advisor-module]");
+    if (!btn || !activeScan) return;
+    const mod = btn.dataset.advisorModule;
+    if (!Object.prototype.hasOwnProperty.call(ADVISOR_MODULE_ACTIONS, mod)) return;
+    const target = targetInput.value.trim() || activeScan.target || activeScan.hostname;
+    await executeScan(target, ADVISOR_MODULE_ACTIONS[mod].payload);
   });
 
   historyList.addEventListener("click", async (event) => {

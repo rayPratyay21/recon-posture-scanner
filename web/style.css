@@ -847,6 +847,90 @@ input[type="text"]:focus,
   font-size: 0.86rem;
 }
 
+.scan-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.option-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.option-checkbox input {
+  accent-color: var(--accent-blue);
+  width: 14px;
+  height: 14px;
+}
+
+.advisor-panel {
+  margin-top: 16px;
+}
+
+.advisor-panel .panel-toolbar {
+  margin-bottom: 6px;
+}
+
+.advisor-panel .panel-toolbar h3 {
+  margin: 0;
+}
+
+.advisor-notice {
+  margin: 0 0 12px;
+}
+
+.advisor-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.advisor-item {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.advisor-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.advisor-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.advisor-suggestion {
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.advisor-rationale {
+  font-size: 0.83rem;
+}
+
+.advisor-actions {
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.advisor-action-btn {
+  padding: 6px 12px;
+  font-size: 0.8rem;
+}
+
 @media (max-width: 900px) {
   .app-shell,
   .app-shell.sidebar-collapsed {

@@ -75,6 +75,16 @@
             <input type="checkbox" id="authorizedCheck" />
             <span>I confirm I am explicitly authorized to perform passive reconnaissance and security posture auditing on this target.</span>
           </label>
+          <div class="scan-options">
+            <label class="option-checkbox">
+              <input type="checkbox" id="skipAdvisorCheck" />
+              <span>Skip AI Advisor</span>
+            </label>
+            <label class="option-checkbox" title="Redacts raw HTTP headers, server banners, and evidence strings before sending to Gemini.">
+              <input type="checkbox" id="advisorMinimalCheck" />
+              <span>Advisor Minimal Privacy Mode (redact raw banners/headers)</span>
+            </label>
+          </div>
         </form>
 
         <div class="export-actions">
@@ -159,6 +169,15 @@
             <strong id="findingsCountValue" class="metric-value">0</strong>
             <span id="criticalHighHint" class="muted">0 Critical / 0 High</span>
           </article>
+        </section>
+
+        <section id="advisorPanel" class="card advisor-panel hidden">
+          <div class="panel-toolbar">
+            <h3>Suggested Next Steps <span class="muted">(AI Advisor &mdash; Advisory Only)</span></h3>
+            <span id="advisorStatusBadge" class="badge badge-info">—</span>
+          </div>
+          <p id="advisorNotice" class="muted advisor-notice"></p>
+          <div id="advisorSuggestionsList" class="advisor-list"></div>
         </section>
 
         <nav class="tabs-bar" role="tablist">

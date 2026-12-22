@@ -13,7 +13,10 @@ import threading
 import time
 from typing import Any
 
+from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, request, send_from_directory
+
+load_dotenv()
 
 from scanner import AuthorizationRequiredError, InvalidTargetError, TIMEOUT_SECONDS
 from scanner.db import delete_scan, get_scan, init_db, list_scans
@@ -116,6 +119,9 @@ def create_app(db_path: str | None = None) -> Flask:
         target = str(payload.get("target") or "").strip()
         authorized = payload.get("authorized") is True
         skip_cve = payload.get("skip_cve") is True
+        skip_takeover_check = payload.get("skip_takeover_check") is True
+        skip_advisor = payload.get("skip_advisor") is True
+        advisor_minimal = payload.get("advisor_minimal") is True
 
         if not authorized:
             return (
@@ -141,6 +147,9 @@ def create_app(db_path: str | None = None) -> Flask:
                 db_path=resolved_db,
                 timeout=scan_timeout,
                 skip_cve=skip_cve,
+                skip_takeover_check=skip_takeover_check,
+                skip_advisor=skip_advisor,
+                advisor_minimal=advisor_minimal,
             )
             return jsonify(result), 200
         except (AuthorizationRequiredError, InvalidTargetError) as exc:

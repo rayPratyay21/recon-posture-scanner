@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import os
 import socket
 from typing import Any
 
 from scanner import (
     DNS_QUERY_LIFETIME,
+    DNS_QUERY_TIMEOUT,
     HTTP_TIMEOUT_SECONDS,
     MAX_WORKERS,
     NVD_TIMEOUT_SECONDS,
@@ -19,6 +21,7 @@ from scanner import (
     is_private_or_reserved_ip,
     normalize_target,
 )
+from scanner.ai_advisor import DEFAULT_GEMINI_MODEL, generate_advisor_suggestions
 from scanner.cve_lookup import lookup_cves_for_tech_stack
 from scanner.db import save_scan
 from scanner.dns_recon import collect_dns_recon
@@ -26,6 +29,7 @@ from scanner.http_tls import inspect_http_and_tls
 from scanner.passive_checks import run_passive_checks
 from scanner.port_check import check_common_ports
 from scanner.scorer import score_posture
+from scanner.takeover_check import check_subdomain_takeovers
 from scanner.tech_fingerprint import fingerprint_target
 from scanner.whois_recon import collect_whois
 
@@ -60,6 +64,9 @@ def run_scan(
     timeout: float | None = None,
     allow_private: bool = False,
     skip_cve: bool = False,
+    skip_takeover_check: bool = False,
+    skip_advisor: bool = False,
+    advisor_minimal: bool = False,
 ) -> dict[str, Any]:
     """Execute a complete passive posture & recon scan on an explicitly authorized target."""
     if not authorized:
@@ -74,6 +81,7 @@ def run_scan(
     whois_timeout = TIMEOUT_SECONDS if timeout is None else timeout
     port_timeout = PORT_TIMEOUT_SECONDS if timeout is None else min(timeout, PORT_TIMEOUT_SECONDS)
     cve_timeout = NVD_TIMEOUT_SECONDS if timeout is None else timeout
+    advisor_timeout = TIMEOUT_SECONDS if timeout is None else timeout
 
     target_info = normalize_target(raw_target)
     hostname = target_info["hostname"]
@@ -112,6 +120,17 @@ def run_scan(
         timeout=http_timeout,
     )
 
+    takeover_results = check_subdomain_takeovers(
+        subdomains=dns_result.get("subdomains") or [],
+        dns_errors=dns_result.get("errors") or [],
+        is_ip=is_ip,
+        skip_takeover_check=skip_takeover_check,
+        dns_timeout=min(DNS_QUERY_TIMEOUT, dns_lifetime),
+        dns_lifetime=dns_lifetime,
+        http_timeout=http_timeout,
+        allow_private=allow_private,
+    )
+
     # Discard large HTML snippet before scoring/storage while keeping all parsed signals
     http_tls_clean = {k: v for k, v in http_tls_result.items() if k != "html_snippet"}
 
@@ -123,6 +142,7 @@ def run_scan(
             "passive_checks": passive_checks,
             "open_ports": port_result.get("open_ports") or [],
             "cve_results": cve_results,
+            "takeover_results": takeover_results,
         }
     )
 
@@ -136,6 +156,8 @@ def run_scan(
     errors.extend(passive_checks.get("notes") or [])
     errors.extend(cve_results.get("notes") or [])
     errors.extend(cve_results.get("errors") or [])
+    errors.extend(takeover_results.get("notes") or [])
+    errors.extend(takeover_results.get("errors") or [])
     errors.extend(port_result.get("errors") or [])
     errors = list(dict.fromkeys(errors))
 
@@ -153,12 +175,47 @@ def run_scan(
         "tech_stack": tech_stack,
         "cve_lookup_status": cve_results.get("cve_lookup_status", "ok"),
         "cve_results": cve_results,
+        "takeover_check_status": takeover_results.get("takeover_check_status", "ok"),
+        "takeover_results": takeover_results,
         "http_tls": http_tls_clean,
         "open_ports": port_result.get("open_ports") or [],
         "passive_checks": passive_checks,
         "score": score_payload,
         "errors": errors,
     }
+
+    if skip_advisor:
+        advisor_results = {
+            "advisor_status": "skipped",
+            "suggestions": [],
+            "minimal_mode": bool(advisor_minimal),
+            "model": DEFAULT_GEMINI_MODEL,
+            "notes": [],
+            "errors": [],
+        }
+    elif not (os.environ.get("GEMINI_API_KEY") or "").strip():
+        advisor_results = {
+            "advisor_status": "skipped_no_key",
+            "suggestions": [],
+            "minimal_mode": bool(advisor_minimal),
+            "model": DEFAULT_GEMINI_MODEL,
+            "notes": [],
+            "errors": [],
+        }
+    else:
+        advisor_results = generate_advisor_suggestions(
+            scan_result,
+            timeout=advisor_timeout,
+            skip_advisor=False,
+            advisor_minimal=advisor_minimal,
+        )
+
+    advisor_notes = (advisor_results.get("notes") or []) + (advisor_results.get("errors") or [])
+    if advisor_notes:
+        scan_result["errors"] = list(dict.fromkeys([*scan_result["errors"], *advisor_notes]))
+
+    scan_result["advisor_status"] = advisor_results.get("advisor_status", "skipped_no_key")
+    scan_result["advisor_results"] = advisor_results
 
     if save_to_db:
         scan_result["scan_id"] = save_scan(scan_result, db_path=db_path)
@@ -191,6 +248,8 @@ def render_markdown_report(scan_result: dict[str, Any]) -> str:
         f"- Open Common Ports: {len(open_ports)}",
         f"- Detected Technologies: {len(tech_stack)}",
         f"- CVE Lookup Status: {scan_result.get('cve_lookup_status') or 'unknown'}",
+        f"- Subdomain Takeover Check Status: {scan_result.get('takeover_check_status') or 'unknown'}",
+        f"- AI Advisor Status: {scan_result.get('advisor_status') or 'skipped_no_key'}",
         "",
         "## Findings & Remediation",
     ]
@@ -252,5 +311,38 @@ def render_markdown_report(scan_result: dict[str, Any]) -> str:
             lines.append(f"- {sub}")
         if len(subdomains) > 100:
             lines.append(f"- ... and {len(subdomains) - 100} more")
+
+    takeover_results = scan_result.get("takeover_results") or {}
+    takeover_candidates = takeover_results.get("candidates") or []
+    lines.extend(
+        [
+            "",
+            "## Subdomain Takeover Check",
+            f"- Status: {scan_result.get('takeover_check_status') or 'unknown'}",
+            f"- Subdomains Checked: {takeover_results.get('checked_count', 0)}",
+        ]
+    )
+    if not takeover_candidates:
+        lines.append("- No takeover candidates flagged.")
+    else:
+        for cand in takeover_candidates:
+            lines.append(
+                f"- **{cand.get('subdomain')}** -> `{cand.get('cname')}` "
+                f"({cand.get('service')}, signal: {cand.get('signal')})"
+            )
+
+    advisor_results = scan_result.get("advisor_results") or {}
+    advisor_suggestions = advisor_results.get("suggestions") or []
+    if advisor_suggestions:
+        lines.extend(["", "## Suggested Next Steps (AI Advisor — Advisory Only)"])
+        for idx, item in enumerate(advisor_suggestions, start=1):
+            mod = item.get("maps_to_module") or "manual verification"
+            tier = item.get("risk_tier") or "passive"
+            lines.extend(
+                [
+                    f"{idx}. **{item.get('suggestion')}** (`{mod}`, risk: `{tier}`)",
+                    f"   - Rationale: {item.get('rationale')}",
+                ]
+            )
 
     return "\n".join(lines) + "\n"

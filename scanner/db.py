@@ -30,7 +30,11 @@ CREATE TABLE IF NOT EXISTS scans (
     errors_json TEXT NOT NULL,
     cdn_waf_detected INTEGER NOT NULL DEFAULT 0,
     cve_lookup_status TEXT,
-    cve_results_json TEXT
+    cve_results_json TEXT,
+    takeover_check_status TEXT,
+    takeover_results_json TEXT,
+    advisor_status TEXT,
+    advisor_results_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS whois_records (
@@ -121,6 +125,10 @@ _SCANS_TABLE_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("cdn_waf_detected", "INTEGER NOT NULL DEFAULT 0"),
     ("cve_lookup_status", "TEXT"),
     ("cve_results_json", "TEXT"),
+    ("takeover_check_status", "TEXT"),
+    ("takeover_results_json", "TEXT"),
+    ("advisor_status", "TEXT"),
+    ("advisor_results_json", "TEXT"),
 )
 
 
@@ -162,8 +170,10 @@ def save_scan(scan_result: dict[str, Any], db_path: str | None = None) -> int:
                 posture_score, exposure_risk_score, grade, risk_level,
                 total_deductions, findings_count,
                 http_tls_json, passive_checks_json, errors_json,
-                cdn_waf_detected, cve_lookup_status, cve_results_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                cdn_waf_detected, cve_lookup_status, cve_results_json,
+                takeover_check_status, takeover_results_json,
+                advisor_status, advisor_results_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 scan_result["target"],
@@ -182,6 +192,10 @@ def save_scan(scan_result: dict[str, Any], db_path: str | None = None) -> int:
                 int(bool(score_info.get("cdn_waf_detected", False))),
                 scan_result.get("cve_lookup_status"),
                 json.dumps(scan_result.get("cve_results") or {}),
+                scan_result.get("takeover_check_status"),
+                json.dumps(scan_result.get("takeover_results") or {}),
+                scan_result.get("advisor_status"),
+                json.dumps(scan_result.get("advisor_results") or {}),
             ),
         )
         scan_id = int(cur.lastrowid)
@@ -382,6 +396,10 @@ def get_scan(scan_id: int, db_path: str | None = None) -> dict[str, Any] | None:
         "tech_stack": tech_stack,
         "cve_lookup_status": scan_row["cve_lookup_status"],
         "cve_results": json.loads(scan_row["cve_results_json"]) if scan_row["cve_results_json"] else {},
+        "takeover_check_status": scan_row["takeover_check_status"],
+        "takeover_results": json.loads(scan_row["takeover_results_json"]) if scan_row["takeover_results_json"] else {},
+        "advisor_status": scan_row["advisor_status"],
+        "advisor_results": json.loads(scan_row["advisor_results_json"]) if scan_row["advisor_results_json"] else {},
         "score": {
             "posture_score": scan_row["posture_score"],
             "exposure_risk_score": scan_row["exposure_risk_score"],
