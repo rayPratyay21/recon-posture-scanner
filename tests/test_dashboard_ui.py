@@ -43,6 +43,8 @@ def test_index_html_has_skip_checkboxes_and_result_panels(tmp_path) -> None:
     for required_id in (
         "skipCveCheck",
         "skipTakeoverCheck",
+        "skipEmailAuthCheck",
+        "skipCaaCheck",
         "skipAdvisorCheck",
         "advisorMinimalCheck",
         "cdnWafIndicator",
@@ -56,6 +58,16 @@ def test_index_html_has_skip_checkboxes_and_result_panels(tmp_path) -> None:
         "takeoverStatusBadge",
         "takeoverCaveat",
         "takeoverResultsBody",
+        "emailAuthPanel",
+        "emailAuthMailPolicyBadge",
+        "emailAuthStatusBadge",
+        "emailAuthCaveat",
+        "emailAuthResultsBody",
+        "caaPanel",
+        "caaPolicyBadge",
+        "caaStatusBadge",
+        "caaCaveat",
+        "caaResultsBody",
     ):
         assert required_id in parser.by_id, f"Missing element #{required_id}"
 
@@ -69,8 +81,20 @@ def test_index_html_has_skip_checkboxes_and_result_panels(tmp_path) -> None:
     assert attrs_takeover.get("type") == "checkbox"
     assert "checked" not in attrs_takeover
 
+    tag_email, attrs_email = parser.by_id["skipEmailAuthCheck"]
+    assert tag_email == "input"
+    assert attrs_email.get("type") == "checkbox"
+    assert "checked" not in attrs_email
+
+    tag_caa, attrs_caa = parser.by_id["skipCaaCheck"]
+    assert tag_caa == "input"
+    assert attrs_caa.get("type") == "checkbox"
+    assert "checked" not in attrs_caa
+
     assert "Skip CVE lookup" in html
     assert "Skip subdomain takeover check" in html
+    assert "Skip email auth check" in html
+    assert "Skip CAA check" in html
 
 
 def test_app_js_keeps_advisor_module_actions_and_never_uses_unescaped_innerhtml() -> None:
@@ -98,6 +122,8 @@ def test_app_js_keeps_advisor_module_actions_and_never_uses_unescaped_innerhtml(
             "cveCaveat",
             "takeoverResultsBody",
             "takeoverCaveat",
+            "emailAuth",
+            "caa",
             "assistant",
         ):
             assert forbidden_target not in line
@@ -295,9 +321,13 @@ function collectLinks(node, out = []) {
   const authorizedCheck = byId.get("authorizedCheck");
   const skipCveCheck = byId.get("skipCveCheck");
   const skipTakeoverCheck = byId.get("skipTakeoverCheck");
+  const skipEmailAuthCheck = byId.get("skipEmailAuthCheck");
+  const skipCaaCheck = byId.get("skipCaaCheck");
 
   assert.equal(skipCveCheck.checked, false);
   assert.equal(skipTakeoverCheck.checked, false);
+  assert.equal(skipEmailAuthCheck.checked, false);
+  assert.equal(skipCaaCheck.checked, false);
 
   authorizedCheck.checked = true;
   targetInput.value = "example.com";
@@ -390,6 +420,8 @@ function collectLinks(node, out = []) {
   const sent1 = JSON.parse(firstPost.opts.body);
   assert.equal(sent1.skip_cve, false);
   assert.equal(sent1.skip_takeover_check, false);
+  assert.equal(sent1.skip_email_auth, false);
+  assert.equal(sent1.skip_caa, false);
 
   // CDN/WAF badge and signals shown, not added to findings
   const cdnWafIndicator = byId.get("cdnWafIndicator");
@@ -507,6 +539,184 @@ function collectLinks(node, out = []) {
   const advisorPost = fetchCalls.filter((c) => c.url === "/api/scan").pop();
   assert.equal(JSON.parse(advisorPost.opts.body).skip_cve, false);
 
+  // 6) Email Auth (+all SPF in red with XSS escaping, DKIM selector, DMARC) and CAA (inherited parent + permitted CAs)
+  function findElements(node, pred, out = []) {
+    if (pred(node)) out.push(node);
+    for (const ch of node.children || []) findElements(ch, pred, out);
+    return out;
+  }
+
+  skipEmailAuthCheck.checked = false;
+  skipCaaCheck.checked = false;
+  const xssSpfRecord = 'v=spf1 include:<img src=x onerror="alert(1)"> +all';
+  const xssDkimRecord = 'v=DKIM1; k=rsa; p=MIIBIj<script>alert(1)</script>';
+  const xssDmarcRecord = 'v=DMARC1; p=reject; rua=mailto:sec+<script>@example.com';
+  nextScanResponse = {
+    ...nextScanResponse,
+    scan_id: 15,
+    email_auth_status: "ok",
+    email_auth: {
+      email_auth_status: "ok",
+      domain: "sub.example.com",
+      does_not_send_mail: false,
+      null_mx: false,
+      spf: {
+        status: "ok",
+        records: [xssSpfRecord],
+        record: xssSpfRecord,
+        all_qualifier: "+",
+        dns_lookup_count: 1,
+      },
+      dkim: {
+        status: "ok",
+        checked_selectors: ["google", "default"],
+        selectors_found: [
+          { selector: "google", key_type: "rsa", fqdn: "google._domainkey.example.com", record: xssDkimRecord, revoked: false },
+        ],
+      },
+      dmarc: {
+        status: "ok",
+        records: [xssDmarcRecord],
+        record: xssDmarcRecord,
+        policy: "reject",
+        pct: 100,
+        rua: ["mailto:sec+<script>@example.com"],
+      },
+      notes: [],
+      errors: [],
+    },
+    caa_status: "ok",
+    caa: {
+      caa_status: "ok",
+      domain: "sub.example.com",
+      apex_domain: "example.com",
+      resolved_domain: "example.com",
+      inherited: true,
+      checked_domains: ["sub.example.com", "example.com"],
+      issue: [
+        { raw: '0 issue "letsencrypt.org"', value: "letsencrypt.org", issuer: "letsencrypt.org", deny_all: false },
+        { raw: '0 issue "<svg onload=alert(1)>"', value: "<svg onload=alert(1)>", issuer: "<svg onload=alert(1)>", deny_all: false },
+      ],
+      issuewild: [
+        { raw: '0 issuewild "digicert.com"', value: "digicert.com", issuer: "digicert.com", deny_all: false },
+      ],
+      iodef: [
+        { raw: '0 iodef "mailto:caa@example.com"', value: "mailto:caa@example.com" },
+      ],
+      unknown_critical_tags: [],
+      malformed_records: [],
+      deny_all: false,
+      notes: [],
+      errors: [],
+    },
+  };
+  await scanForm.dispatch("submit");
+
+  const emailBody = byId.get("emailAuthResultsBody");
+  assert.equal(emailBody.innerHTML, "");
+  assert.equal(byId.get("emailAuthMailPolicyBadge").classList.contains("hidden"), true);
+  const emailRows = findElements(emailBody, (n) => n.tagName === "TR" && n.parentNode && n.parentNode.tagName === "TBODY");
+  assert.equal(emailRows.length, 3);
+  assert.equal(emailRows[0].classList.contains("row-status-fail"), true);
+  assert.match(emailRows[0].textContent, /SPF/);
+  assert.match(emailRows[0].textContent, /weak/);
+  assert.equal(emailRows[0].textContent.includes(xssSpfRecord), true);
+  assert.equal(findElements(emailRows[0], (n) => n.classList.contains("badge-critical")).length, 1);
+  assert.match(emailRows[1].textContent, /DKIM/);
+  assert.match(emailRows[1].textContent, /pass/);
+  assert.match(emailRows[1].textContent, /google \(rsa\)/);
+  assert.equal(emailRows[1].textContent.includes(xssDkimRecord), true);
+  assert.match(emailRows[2].textContent, /DMARC/);
+  assert.match(emailRows[2].textContent, /pass/);
+  assert.equal(emailRows[2].textContent.includes(xssDmarcRecord), true);
+
+  const caaBody = byId.get("caaResultsBody");
+  assert.equal(caaBody.innerHTML, "");
+  assert.match(caaBody.textContent, /example\.com/);
+  assert.match(caaBody.textContent, /inherited from parent/);
+  assert.match(caaBody.textContent, /letsencrypt\.org/);
+  assert.equal(caaBody.textContent.includes("<svg onload=alert(1)>"), true);
+  assert.match(caaBody.textContent, /digicert\.com/);
+  assert.match(caaBody.textContent, /mailto:caa@example\.com/);
+
+  // 7) Email Auth does_not_send_mail + missing DKIM common names; CAA deny_all
+  nextScanResponse = {
+    ...nextScanResponse,
+    scan_id: 16,
+    email_auth_status: "ok",
+    email_auth: {
+      email_auth_status: "ok",
+      domain: "parked.example",
+      does_not_send_mail: true,
+      null_mx: true,
+      spf: { status: "missing", records: [], record: null },
+      dkim: { status: "ok", checked_selectors: ["default", "google"], selectors_found: [] },
+      dmarc: { status: "missing", records: [], record: null },
+      notes: [],
+      errors: [],
+    },
+    caa_status: "ok",
+    caa_results: {
+      caa_status: "ok",
+      domain: "parked.example",
+      apex_domain: "parked.example",
+      resolved_domain: "parked.example",
+      inherited: false,
+      issue: [{ raw: '0 issue ";"', value: ";", issuer: "", deny_all: true }],
+      issuewild: [],
+      iodef: [],
+      deny_all: true,
+      notes: [],
+      errors: [],
+    },
+    caa: undefined,
+  };
+  await scanForm.dispatch("submit");
+
+  assert.equal(byId.get("emailAuthMailPolicyBadge").classList.contains("hidden"), false);
+  assert.equal(byId.get("emailAuthMailPolicyBadge").textContent, "does not send mail");
+  const emailRowsNull = findElements(emailBody, (n) => n.tagName === "TR" && n.parentNode && n.parentNode.tagName === "TBODY");
+  assert.equal(emailRowsNull.length, 3);
+  assert.equal(emailRowsNull.some((r) => r.classList.contains("row-status-fail")), false);
+  assert.equal(findElements(emailBody, (n) => n.classList.contains("badge-critical")).length, 0);
+  assert.match(emailRowsNull[1].textContent, /no DKIM selector among common names/);
+  assert.match(emailRowsNull[1].textContent.toLowerCase(), /limit of check/);
+
+  assert.equal(byId.get("caaPolicyBadge").classList.contains("hidden"), false);
+  assert.equal(byId.get("caaPolicyBadge").textContent, "deny all");
+  assert.match(caaBody.textContent, /deny all/);
+  assert.match(caaBody.textContent, /0 issue ";"/);
+
+  // 8) CAA No CAA record + Skip email auth & Skip CAA toggles send skip_email_auth / skip_caa
+  skipEmailAuthCheck.checked = true;
+  skipCaaCheck.checked = true;
+  nextScanResponse = {
+    ...nextScanResponse,
+    scan_id: 17,
+    email_auth_status: "skipped",
+    email_auth: { email_auth_status: "skipped", spf: { status: "skipped" }, dkim: { status: "skipped" }, dmarc: { status: "skipped" } },
+    caa_status: "ok",
+    caa_results: {
+      caa_status: "ok",
+      domain: "nocaa.example",
+      apex_domain: "nocaa.example",
+      resolved_domain: null,
+      checked_domains: ["nocaa.example"],
+      notes: [],
+      errors: [],
+    },
+  };
+  await scanForm.dispatch("submit");
+
+  const skipPost = fetchCalls.filter((c) => c.url === "/api/scan").pop();
+  const skipSent = JSON.parse(skipPost.opts.body);
+  assert.equal(skipSent.skip_email_auth, true);
+  assert.equal(skipSent.skip_caa, true);
+  assert.equal(byId.get("emailAuthStatusBadge").textContent, "not checked");
+  assert.match(emailBody.textContent, /not checked/);
+  assert.equal(byId.get("caaPolicyBadge").classList.contains("hidden"), false);
+  assert.equal(byId.get("caaPolicyBadge").textContent, "No CAA record");
+
   console.log("ALL_JS_DASHBOARD_ASSERTIONS_PASSED");
 })().catch((err) => {
   console.error(err);
@@ -595,6 +805,8 @@ def test_api_scan_accepts_skip_cve_and_skip_takeover_flags_on_and_off(tmp_path, 
                 "authorized": True,
                 "skip_cve": True,
                 "skip_takeover_check": True,
+                "skip_email_auth": True,
+                "skip_caa": True,
                 "skip_advisor": True,
             },
         )
@@ -602,6 +814,8 @@ def test_api_scan_accepts_skip_cve_and_skip_takeover_flags_on_and_off(tmp_path, 
         body_on = resp_on.get_json()
         assert body_on["cve_lookup_status"] == "skipped"
         assert body_on["takeover_check_status"] == "skipped"
+        assert body_on["email_auth_status"] == "skipped"
+        assert body_on["caa_status"] == "skipped"
         assert body_on["score"]["cdn_waf_detected"] is True
         assert body_on["http_tls"]["waf_signals"] == ["HTTP 403"]
 
@@ -612,6 +826,8 @@ def test_api_scan_accepts_skip_cve_and_skip_takeover_flags_on_and_off(tmp_path, 
                 "authorized": True,
                 "skip_cve": False,
                 "skip_takeover_check": False,
+                "skip_email_auth": False,
+                "skip_caa": False,
                 "skip_advisor": True,
             },
         )

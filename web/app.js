@@ -22,6 +22,8 @@
   const authorizedCheck = document.getElementById("authorizedCheck");
   const skipCveCheck = document.getElementById("skipCveCheck");
   const skipTakeoverCheck = document.getElementById("skipTakeoverCheck");
+  const skipEmailAuthCheck = document.getElementById("skipEmailAuthCheck");
+  const skipCaaCheck = document.getElementById("skipCaaCheck");
   const skipAdvisorCheck = document.getElementById("skipAdvisorCheck");
   const advisorMinimalCheck = document.getElementById("advisorMinimalCheck");
   const runScanBtn = document.getElementById("runScanBtn");
@@ -39,6 +41,14 @@
   const takeoverStatusBadge = document.getElementById("takeoverStatusBadge");
   const takeoverCaveat = document.getElementById("takeoverCaveat");
   const takeoverResultsBody = document.getElementById("takeoverResultsBody");
+  const emailAuthMailPolicyBadge = document.getElementById("emailAuthMailPolicyBadge");
+  const emailAuthStatusBadge = document.getElementById("emailAuthStatusBadge");
+  const emailAuthCaveat = document.getElementById("emailAuthCaveat");
+  const emailAuthResultsBody = document.getElementById("emailAuthResultsBody");
+  const caaPolicyBadge = document.getElementById("caaPolicyBadge");
+  const caaStatusBadge = document.getElementById("caaStatusBadge");
+  const caaCaveat = document.getElementById("caaCaveat");
+  const caaResultsBody = document.getElementById("caaResultsBody");
   const advisorPanel = document.getElementById("advisorPanel");
   const advisorStatusBadge = document.getElementById("advisorStatusBadge");
   const advisorNotice = document.getElementById("advisorNotice");
@@ -860,6 +870,670 @@
     appendPlainMessagesList(takeoverResultsBody, errors, "panel-errors-list");
   }
 
+  function appendRecordCodeList(container, records, emptyText) {
+    const clean = (Array.isArray(records) ? records : [])
+      .map((item) => String(item ?? "").trim())
+      .filter(Boolean);
+    if (!clean.length) {
+      const span = document.createElement("span");
+      span.className = "muted";
+      span.textContent = emptyText;
+      container.appendChild(span);
+      return;
+    }
+    const ul = document.createElement("ul");
+    ul.className = "caa-list";
+    for (const rec of clean) {
+      const li = document.createElement("li");
+      const code = document.createElement("code");
+      code.className = "record-code";
+      code.textContent = rec;
+      li.appendChild(code);
+      ul.appendChild(li);
+    }
+    container.appendChild(ul);
+  }
+
+  function buildEmailAuthRow(protocol, rowMeta) {
+    const tr = document.createElement("tr");
+    if (rowMeta.rowClass) {
+      tr.className = rowMeta.rowClass;
+    }
+
+    const protoTd = document.createElement("td");
+    const protoStrong = document.createElement("strong");
+    protoStrong.textContent = protocol;
+    protoTd.appendChild(protoStrong);
+    tr.appendChild(protoTd);
+
+    const statusTd = document.createElement("td");
+    const badge = document.createElement("span");
+    badge.className = `badge ${rowMeta.badgeClass}`;
+    badge.textContent = rowMeta.statusLabel;
+    statusTd.appendChild(badge);
+    tr.appendChild(statusTd);
+
+    const recordTd = document.createElement("td");
+    if (typeof rowMeta.renderRecordCell === "function") {
+      rowMeta.renderRecordCell(recordTd);
+    } else {
+      appendRecordCodeList(recordTd, rowMeta.records, rowMeta.emptyRecordText || "—");
+    }
+    tr.appendChild(recordTd);
+
+    const detailsTd = document.createElement("td");
+    detailsTd.className = "muted";
+    detailsTd.textContent = rowMeta.details || "—";
+    tr.appendChild(detailsTd);
+
+    return tr;
+  }
+
+  function evaluateSpfRow(emailAuth, overallStatus, doesNotSendMail) {
+    const spf = (emailAuth && emailAuth.spf) || {};
+    const spfStatus = String(spf.status || "").trim().toLowerCase();
+    const spfRecords = Array.isArray(spf.records) && spf.records.length
+      ? spf.records
+      : (spf.record ? [spf.record] : []);
+
+    if (
+      overallStatus === "skipped"
+      || overallStatus === "skipped_ip"
+      || overallStatus === "unavailable"
+      || overallStatus === "unknown"
+      || !spfStatus
+      || spfStatus === "skipped"
+      || spfStatus === "unavailable"
+    ) {
+      return {
+        statusLabel: "not checked",
+        badgeClass: "badge-info",
+        rowClass: "",
+        records: [],
+        emptyRecordText: "—",
+        details: spf.error || "SPF check was not performed or timed out.",
+      };
+    }
+
+    if (spfStatus === "missing") {
+      if (doesNotSendMail) {
+        return {
+          statusLabel: "missing",
+          badgeClass: "badge-info",
+          rowClass: "",
+          records: [],
+          emptyRecordText: "No v=spf1 TXT record",
+          details: "Domain does not send mail; missing SPF is not treated as a failure.",
+        };
+      }
+      return {
+        statusLabel: "missing",
+        badgeClass: "badge-critical",
+        rowClass: "row-status-fail",
+        records: [],
+        emptyRecordText: "No v=spf1 TXT record",
+        details: "No v=spf1 TXT record published for mail-sending domain.",
+      };
+    }
+
+    if (spfStatus === "invalid_multiple" || spfRecords.length > 1) {
+      return {
+        statusLabel: "weak",
+        badgeClass: "badge-critical",
+        rowClass: "row-status-fail",
+        records: spfRecords,
+        emptyRecordText: "—",
+        details: "Multiple v=spf1 TXT records published (RFC 7208 PermError).",
+      };
+    }
+
+    const qualifier = String(spf.all_qualifier || "").trim();
+    const lookups = Number(spf.dns_lookup_count || 0);
+    if (qualifier === "+") {
+      return {
+        statusLabel: "weak",
+        badgeClass: "badge-critical",
+        rowClass: "row-status-fail",
+        records: spfRecords,
+        emptyRecordText: "—",
+        details: "Permissive +all policy allows any host to send mail for this domain.",
+      };
+    }
+
+    if (qualifier === "~" || qualifier === "?" || !qualifier || lookups > 10) {
+      const reasons = [];
+      if (qualifier === "~" || qualifier === "?") {
+        reasons.push(`non-enforcing ${qualifier}all qualifier`);
+      } else if (!qualifier) {
+        reasons.push("missing terminal all mechanism");
+      }
+      if (lookups > 10) {
+        reasons.push(`${lookups} DNS lookups exceed the RFC 7208 limit of 10`);
+      }
+      return {
+        statusLabel: "weak",
+        badgeClass: "badge-medium",
+        rowClass: "row-status-weak",
+        records: spfRecords,
+        emptyRecordText: "—",
+        details: reasons.length ? reasons.join("; ") : "Weak SPF policy.",
+      };
+    }
+
+    return {
+      statusLabel: "pass",
+      badgeClass: "badge-ok",
+      rowClass: "row-status-pass",
+      records: spfRecords,
+      emptyRecordText: "—",
+      details: `Strict -all enforcement (${lookups}/10 DNS lookups).`,
+    };
+  }
+
+  function evaluateDkimRow(emailAuth, overallStatus, doesNotSendMail) {
+    const dkim = (emailAuth && emailAuth.dkim) || {};
+    const dkimStatus = String(dkim.status || "").trim().toLowerCase();
+    const selectors = Array.isArray(dkim.selectors_found) ? dkim.selectors_found : [];
+    const checkedCount = Array.isArray(dkim.checked_selectors) ? dkim.checked_selectors.length : 0;
+
+    if (
+      overallStatus === "skipped"
+      || overallStatus === "skipped_ip"
+      || overallStatus === "unavailable"
+      || overallStatus === "unknown"
+      || !dkimStatus
+      || dkimStatus === "skipped"
+      || dkimStatus === "unavailable"
+    ) {
+      return {
+        statusLabel: "not checked",
+        badgeClass: "badge-info",
+        rowClass: "",
+        records: [],
+        emptyRecordText: "—",
+        details: dkim.note || "DKIM check was not performed or timed out.",
+      };
+    }
+
+    if (selectors.length > 0) {
+      const normalized = selectors.map((item) => (
+        item && typeof item === "object"
+          ? {
+              selector: String(item.selector || "unknown"),
+              keyType: item.key_type ? String(item.key_type) : "",
+              record: String(item.record || ""),
+              revoked: Boolean(item.revoked),
+            }
+          : { selector: String(item || ""), keyType: "", record: "", revoked: false }
+      ));
+      const allRevoked = normalized.every((s) => s.revoked);
+      const selectorNames = normalized.map((s) => (
+        s.keyType ? `${s.selector} (${s.keyType})` : s.selector
+      ));
+      return {
+        statusLabel: allRevoked ? "weak" : "pass",
+        badgeClass: allRevoked ? "badge-medium" : "badge-ok",
+        rowClass: allRevoked ? "row-status-weak" : "row-status-pass",
+        renderRecordCell(cell) {
+          const ul = document.createElement("ul");
+          ul.className = "caa-list";
+          for (const sel of normalized) {
+            const li = document.createElement("li");
+            const label = document.createElement("div");
+            const selStrong = document.createElement("strong");
+            selStrong.className = "mono";
+            selStrong.textContent = sel.keyType ? `${sel.selector} (${sel.keyType})` : sel.selector;
+            label.appendChild(selStrong);
+            li.appendChild(label);
+            if (sel.record) {
+              const code = document.createElement("code");
+              code.className = "record-code";
+              code.textContent = sel.record;
+              li.appendChild(code);
+            }
+            ul.appendChild(li);
+          }
+          cell.appendChild(ul);
+        },
+        details: allRevoked
+          ? `Found revoked DKIM key(s): ${selectorNames.join(", ")}.`
+          : `Selector(s) found: ${selectorNames.join(", ")}.`,
+      };
+    }
+
+    return {
+      statusLabel: "missing",
+      badgeClass: "badge-info",
+      rowClass: "",
+      renderRecordCell(cell) {
+        const main = document.createElement("div");
+        main.textContent = "no DKIM selector among common names";
+        cell.appendChild(main);
+        const note = document.createElement("div");
+        note.className = "record-subnote";
+        note.textContent = checkedCount > 0
+          ? `Limit of check: DNS has no discoverable DKIM index, so only ${checkedCount} common selector name(s) were queried.`
+          : "Limit of check: DNS has no discoverable DKIM index, so only common selector names were queried.";
+        cell.appendChild(note);
+      },
+      details: doesNotSendMail
+        ? "Domain does not send mail; custom DKIM selectors (if any) are not enumerable via DNS."
+        : "A custom selector may still exist; this check only queries common selector names.",
+    };
+  }
+
+  function evaluateDmarcRow(emailAuth, overallStatus, doesNotSendMail) {
+    const dmarc = (emailAuth && emailAuth.dmarc) || {};
+    const dmarcStatus = String(dmarc.status || "").trim().toLowerCase();
+    const dmarcRecords = Array.isArray(dmarc.records) && dmarc.records.length
+      ? dmarc.records
+      : (dmarc.record ? [dmarc.record] : []);
+
+    if (
+      overallStatus === "skipped"
+      || overallStatus === "skipped_ip"
+      || overallStatus === "unavailable"
+      || overallStatus === "unknown"
+      || !dmarcStatus
+      || dmarcStatus === "skipped"
+      || dmarcStatus === "unavailable"
+    ) {
+      return {
+        statusLabel: "not checked",
+        badgeClass: "badge-info",
+        rowClass: "",
+        records: [],
+        emptyRecordText: "—",
+        details: dmarc.error || "DMARC check was not performed or timed out.",
+      };
+    }
+
+    if (dmarcStatus === "missing") {
+      if (doesNotSendMail) {
+        return {
+          statusLabel: "missing",
+          badgeClass: "badge-info",
+          rowClass: "",
+          records: [],
+          emptyRecordText: "No v=DMARC1 TXT record",
+          details: "Domain does not send mail; missing DMARC is not treated as a failure.",
+        };
+      }
+      return {
+        statusLabel: "missing",
+        badgeClass: "badge-critical",
+        rowClass: "row-status-fail",
+        records: [],
+        emptyRecordText: "No v=DMARC1 TXT record",
+        details: "No v=DMARC1 TXT record published at _dmarc.",
+      };
+    }
+
+    const policy = String(dmarc.policy || "").trim().toLowerCase();
+    const pct = dmarc.pct !== null && dmarc.pct !== undefined ? Number(dmarc.pct) : 100;
+    const rua = Array.isArray(dmarc.rua) ? dmarc.rua : [];
+    const ruaNote = rua.length ? `rua=${rua.join(", ")}` : "no aggregate reporting (rua=) configured";
+
+    if (policy === "none" || !policy) {
+      return {
+        statusLabel: "weak",
+        badgeClass: "badge-medium",
+        rowClass: "row-status-weak",
+        records: dmarcRecords,
+        emptyRecordText: "—",
+        details: `Monitor-only policy (p=${policy || "unset"}); ${ruaNote}.`,
+      };
+    }
+
+    if (policy === "quarantine" && pct < 100) {
+      return {
+        statusLabel: "weak",
+        badgeClass: "badge-medium",
+        rowClass: "row-status-weak",
+        records: dmarcRecords,
+        emptyRecordText: "—",
+        details: `Partial enforcement (p=quarantine, pct=${pct}%); ${ruaNote}.`,
+      };
+    }
+
+    return {
+      statusLabel: "pass",
+      badgeClass: "badge-ok",
+      rowClass: "row-status-pass",
+      records: dmarcRecords,
+      emptyRecordText: "—",
+      details: `Enforcing policy (p=${policy}, pct=${pct}%); ${ruaNote}.`,
+    };
+  }
+
+  function renderEmailAuthPanel(scan) {
+    const emailAuth = (scan && scan.email_auth) || {};
+    const rawStatus = (scan && scan.email_auth_status) || emailAuth.email_auth_status || "unknown";
+    const status = String(rawStatus).trim().toLowerCase();
+    const doesNotSendMail = Boolean(emailAuth.does_not_send_mail);
+    const notes = Array.isArray(emailAuth.notes) ? emailAuth.notes : [];
+    const errors = Array.isArray(emailAuth.errors) ? emailAuth.errors : [];
+
+    emailAuthMailPolicyBadge.classList.add("hidden");
+    emailAuthMailPolicyBadge.textContent = "";
+    emailAuthCaveat.classList.add("hidden");
+    emailAuthCaveat.textContent = "";
+    emailAuthResultsBody.replaceChildren();
+
+    if (status === "skipped" || status === "skipped_ip" || status === "unknown") {
+      emailAuthStatusBadge.className = "badge badge-info";
+      emailAuthStatusBadge.textContent = "not checked";
+      emailAuthCaveat.textContent = status === "skipped"
+        ? "Not checked: email authentication check was skipped for this scan."
+        : status === "skipped_ip"
+          ? "Not checked: target is an IP literal; email authentication DNS checks skipped."
+          : "Not checked: no email authentication data recorded for this scan.";
+      emailAuthCaveat.classList.remove("hidden");
+    } else if (status === "unavailable") {
+      emailAuthStatusBadge.className = "badge badge-medium";
+      emailAuthStatusBadge.textContent = "not checked (unavailable)";
+      emailAuthCaveat.textContent =
+        "Not checked: DNS lookups for SPF, DKIM, and DMARC failed or timed out.";
+      emailAuthCaveat.classList.remove("hidden");
+    } else {
+      emailAuthStatusBadge.className = status === "partial" ? "badge badge-medium" : "badge badge-ok";
+      emailAuthStatusBadge.textContent = String(rawStatus);
+      if (doesNotSendMail) {
+        emailAuthMailPolicyBadge.className = "badge badge-info";
+        emailAuthMailPolicyBadge.textContent = "does not send mail";
+        emailAuthCaveat.textContent = emailAuth.null_mx
+          ? "Domain publishes a Null MX (0 .) and has no SPF/DMARC — does not send mail; missing SPF/DMARC records are not treated as failures."
+          : "Domain has no MX, SPF, or DMARC records — does not send mail; missing SPF/DMARC records are not treated as failures.";
+        emailAuthCaveat.classList.remove("hidden");
+      }
+    }
+
+    const tableWrap = document.createElement("div");
+    tableWrap.className = "table-wrap";
+    const table = document.createElement("table");
+    table.className = "data-table";
+
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const label of ["Check", "Status", "TXT Record / Selectors", "Details"]) {
+      const th = document.createElement("th");
+      th.textContent = label;
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    tbody.appendChild(buildEmailAuthRow("SPF", evaluateSpfRow(emailAuth, status, doesNotSendMail)));
+    tbody.appendChild(buildEmailAuthRow("DKIM", evaluateDkimRow(emailAuth, status, doesNotSendMail)));
+    tbody.appendChild(buildEmailAuthRow("DMARC", evaluateDmarcRow(emailAuth, status, doesNotSendMail)));
+    table.appendChild(tbody);
+    tableWrap.appendChild(table);
+    emailAuthResultsBody.appendChild(tableWrap);
+
+    appendPlainMessagesList(emailAuthResultsBody, notes);
+    appendPlainMessagesList(emailAuthResultsBody, errors, "panel-errors-list");
+  }
+
+  function formatCaaEntries(entries, { emptyLabel = "None", denyAllLabel = "deny all" } = {}) {
+    const items = Array.isArray(entries) ? entries : [];
+    const ul = document.createElement("ul");
+    ul.className = "caa-list";
+    for (const entry of items) {
+      const li = document.createElement("li");
+      if (entry && typeof entry === "object") {
+        const raw = String(entry.raw || "").trim();
+        const val = String(entry.value || "").trim();
+        const issuer = String(entry.issuer || "").trim();
+        const isDeny = Boolean(entry.deny_all) || val === ";";
+        const label = document.createElement("div");
+        if (isDeny) {
+          const badge = document.createElement("span");
+          badge.className = "badge badge-info";
+          badge.textContent = denyAllLabel;
+          label.appendChild(badge);
+        } else {
+          const strong = document.createElement("strong");
+          strong.textContent = issuer || val || raw;
+          label.appendChild(strong);
+        }
+        li.appendChild(label);
+        if (raw) {
+          const code = document.createElement("code");
+          code.className = "record-code";
+          code.textContent = raw;
+          li.appendChild(code);
+        }
+      } else {
+        const text = String(entry ?? "").trim();
+        const span = document.createElement("span");
+        span.className = text === ";" ? "badge badge-info" : "mono";
+        span.textContent = text === ";" ? denyAllLabel : (text || emptyLabel);
+        li.appendChild(span);
+      }
+      ul.appendChild(li);
+    }
+    return ul;
+  }
+
+  function appendCaaFieldRow(tbody, fieldLabel, renderValueFn) {
+    const tr = document.createElement("tr");
+    const keyTd = document.createElement("td");
+    const strong = document.createElement("strong");
+    strong.textContent = fieldLabel;
+    keyTd.appendChild(strong);
+    tr.appendChild(keyTd);
+
+    const valTd = document.createElement("td");
+    renderValueFn(valTd);
+    tr.appendChild(valTd);
+    tbody.appendChild(tr);
+  }
+
+  function renderCaaPanel(scan) {
+    const caa = (scan && (scan.caa || scan.caa_results)) || {};
+    const rawStatus = (scan && scan.caa_status) || caa.caa_status || "unknown";
+    const status = String(rawStatus).trim().toLowerCase();
+    const notes = Array.isArray(caa.notes) ? caa.notes : [];
+    const errors = Array.isArray(caa.errors) ? caa.errors : [];
+
+    caaPolicyBadge.classList.add("hidden");
+    caaPolicyBadge.textContent = "";
+    caaCaveat.classList.add("hidden");
+    caaCaveat.textContent = "";
+    caaResultsBody.replaceChildren();
+
+    if (status === "skipped" || status === "skipped_ip" || status === "unavailable" || status === "unknown") {
+      caaStatusBadge.className = status === "unavailable" ? "badge badge-medium" : "badge badge-info";
+      caaStatusBadge.textContent = status === "unavailable" ? "not checked (unavailable)" : "not checked";
+      const msg = document.createElement("p");
+      msg.className = "empty-hint";
+      if (status === "skipped") {
+        msg.textContent = "Not checked: CAA check was skipped for this scan.";
+      } else if (status === "skipped_ip") {
+        msg.textContent = "Not checked: target is an IP literal; CAA DNS checks skipped.";
+      } else if (status === "unavailable") {
+        msg.textContent = "Not checked: CAA DNS lookup timed out or failed.";
+      } else {
+        msg.textContent = "Not checked: no CAA data recorded for this scan.";
+      }
+      caaResultsBody.appendChild(msg);
+      appendPlainMessagesList(caaResultsBody, notes);
+      appendPlainMessagesList(caaResultsBody, errors, "panel-errors-list");
+      return;
+    }
+
+    const resolvedDomain = caa.resolved_domain ? String(caa.resolved_domain).trim() : "";
+    if (!resolvedDomain) {
+      caaStatusBadge.className = "badge badge-low";
+      caaStatusBadge.textContent = "missing";
+      caaPolicyBadge.className = "badge badge-low";
+      caaPolicyBadge.textContent = "No CAA record";
+
+      const msg = document.createElement("p");
+      msg.className = "empty-hint";
+      const checked = Array.isArray(caa.checked_domains) ? caa.checked_domains.filter(Boolean) : [];
+      msg.textContent = checked.length
+        ? `No CAA record found (checked: ${checked.join(", ")}). Any trusted CA can issue certificates for this domain.`
+        : "No CAA record found at the apex or any parent domain.";
+      caaResultsBody.appendChild(msg);
+      appendPlainMessagesList(caaResultsBody, notes);
+      appendPlainMessagesList(caaResultsBody, errors, "panel-errors-list");
+      return;
+    }
+
+    const issueEntries = Array.isArray(caa.issue) ? caa.issue : [];
+    const issuewildEntries = Array.isArray(caa.issuewild) ? caa.issuewild : [];
+    const iodefEntries = Array.isArray(caa.iodef) ? caa.iodef : [];
+    const unknownCritical = Array.isArray(caa.unknown_critical_tags) ? caa.unknown_critical_tags : [];
+    const malformedRecords = Array.isArray(caa.malformed_records) ? caa.malformed_records : [];
+
+    const allowedIssue = issueEntries.filter((e) => (
+      e && typeof e === "object" ? !e.deny_all && e.value !== ";" : String(e || "").trim() !== ";"
+    ));
+    const allowedIssuewild = issuewildEntries.filter((e) => (
+      e && typeof e === "object" ? !e.deny_all && e.value !== ";" : String(e || "").trim() !== ";"
+    ));
+    const isDenyAll = Boolean(caa.deny_all)
+      || (issueEntries.length > 0 && allowedIssue.length === 0 && allowedIssuewild.length === 0);
+
+    if (malformedRecords.length > 0 || unknownCritical.length > 0) {
+      caaStatusBadge.className = "badge badge-medium";
+      caaStatusBadge.textContent = "issues detected";
+    } else if (allowedIssue.length > 0 && issuewildEntries.length === 0 && caa.wildcard_certs_in_use === true) {
+      caaStatusBadge.className = "badge badge-low";
+      caaStatusBadge.textContent = "ok";
+    } else {
+      caaStatusBadge.className = "badge badge-ok";
+      caaStatusBadge.textContent = "ok";
+    }
+
+    if (isDenyAll) {
+      caaPolicyBadge.className = "badge badge-info";
+      caaPolicyBadge.textContent = "deny all";
+    }
+
+    const tableWrap = document.createElement("div");
+    tableWrap.className = "table-wrap";
+    const table = document.createElement("table");
+    table.className = "data-table";
+    const tbody = document.createElement("tbody");
+
+    appendCaaFieldRow(tbody, "Record Source", (cell) => {
+      const code = document.createElement("code");
+      code.className = "record-code";
+      code.textContent = resolvedDomain;
+      cell.appendChild(code);
+
+      const srcBadge = document.createElement("span");
+      srcBadge.className = "badge badge-info";
+      srcBadge.textContent = caa.inherited
+        ? "inherited from parent"
+        : (caa.apex_domain && resolvedDomain === caa.apex_domain ? "apex" : "direct");
+      cell.appendChild(srcBadge);
+    });
+
+    appendCaaFieldRow(tbody, "Permitted CAs (issue)", (cell) => {
+      if (isDenyAll) {
+        const denyBadge = document.createElement("span");
+        denyBadge.className = "badge badge-info";
+        denyBadge.textContent = "deny all";
+        cell.appendChild(denyBadge);
+        const raws = issueEntries
+          .map((e) => (e && typeof e === "object" ? e.raw : String(e ?? "")))
+          .filter(Boolean);
+        if (raws.length) {
+          appendRecordCodeList(cell, raws, "");
+        }
+      } else if (issueEntries.length > 0) {
+        cell.appendChild(formatCaaEntries(issueEntries, { emptyLabel: "None", denyAllLabel: "deny all" }));
+      } else {
+        const span = document.createElement("span");
+        span.className = "muted";
+        span.textContent = "None set (no issue record)";
+        cell.appendChild(span);
+      }
+    });
+
+    appendCaaFieldRow(tbody, "Wildcard Rule (issuewild)", (cell) => {
+      if (issuewildEntries.length > 0) {
+        cell.appendChild(formatCaaEntries(issuewildEntries, { emptyLabel: "None", denyAllLabel: "deny all" }));
+      } else if (isDenyAll) {
+        const span = document.createElement("span");
+        span.className = "muted";
+        span.textContent = "Inherited from issue (deny all)";
+        cell.appendChild(span);
+      } else if (caa.wildcard_certs_in_use === true) {
+        const warnBadge = document.createElement("span");
+        warnBadge.className = "badge badge-low";
+        warnBadge.textContent = "missing issuewild";
+        cell.appendChild(warnBadge);
+        const sub = document.createElement("div");
+        sub.className = "record-subnote";
+        const wcs = Array.isArray(caa.wildcard_certs) ? caa.wildcard_certs.filter(Boolean) : [];
+        sub.textContent = wcs.length
+          ? `Wildcard certs in use (${wcs.join(", ")}); falls back to issue rules.`
+          : "Wildcard certs detected in crt.sh; falls back to issue rules.";
+        cell.appendChild(sub);
+      } else if (caa.wildcard_certs_in_use === false) {
+        const span = document.createElement("span");
+        span.className = "muted";
+        span.textContent = "None set (falls back to issue; no wildcard certs in crt.sh)";
+        cell.appendChild(span);
+      } else {
+        const span = document.createElement("span");
+        span.className = "muted";
+        span.textContent = "None set (falls back to issue; crt.sh wildcard data unavailable)";
+        cell.appendChild(span);
+      }
+    });
+
+    appendCaaFieldRow(tbody, "Reporting Address (iodef)", (cell) => {
+      if (iodefEntries.length > 0) {
+        cell.appendChild(formatCaaEntries(iodefEntries, { emptyLabel: "None configured" }));
+      } else {
+        const span = document.createElement("span");
+        span.className = "muted";
+        span.textContent = "None configured";
+        cell.appendChild(span);
+      }
+    });
+
+    if (unknownCritical.length > 0) {
+      appendCaaFieldRow(tbody, "Unknown Critical Tags", (cell) => {
+        const critBadge = document.createElement("span");
+        critBadge.className = "badge badge-medium";
+        critBadge.textContent = "critical flag (128)";
+        cell.appendChild(critBadge);
+        appendRecordCodeList(
+          cell,
+          unknownCritical.map((item) => (item && typeof item === "object" ? item.raw : String(item ?? ""))),
+          "—"
+        );
+      });
+    }
+
+    if (malformedRecords.length > 0) {
+      appendCaaFieldRow(tbody, "Malformed Records", (cell) => {
+        const badBadge = document.createElement("span");
+        badBadge.className = "badge badge-medium";
+        badBadge.textContent = "malformed";
+        cell.appendChild(badBadge);
+        appendRecordCodeList(
+          cell,
+          malformedRecords.map((item) => (item && typeof item === "object" ? item.raw : String(item ?? ""))),
+          "—"
+        );
+      });
+    }
+
+    table.appendChild(tbody);
+    tableWrap.appendChild(table);
+    caaResultsBody.appendChild(tableWrap);
+    appendPlainMessagesList(caaResultsBody, notes);
+    appendPlainMessagesList(caaResultsBody, errors, "panel-errors-list");
+  }
+
   function renderAdvisorPanel(scan) {
     const status = scan.advisor_status || (scan.advisor_results && scan.advisor_results.advisor_status) || "skipped_no_key";
     const advisor = scan.advisor_results || {};
@@ -942,6 +1616,8 @@
     renderOverview(scan);
     renderCvePanel(scan);
     renderTakeoverPanel(scan);
+    renderEmailAuthPanel(scan);
+    renderCaaPanel(scan);
     renderAdvisorPanel(scan);
     renderFindingsTable(scan);
     renderSubdomainsAndDns(scan);
@@ -1214,6 +1890,8 @@
           authorized: true,
           skip_cve: Boolean(skipCveCheck && skipCveCheck.checked),
           skip_takeover_check: Boolean(skipTakeoverCheck && skipTakeoverCheck.checked),
+          skip_email_auth: Boolean(skipEmailAuthCheck && skipEmailAuthCheck.checked),
+          skip_caa: Boolean(skipCaaCheck && skipCaaCheck.checked),
           skip_advisor: Boolean(skipAdvisorCheck && skipAdvisorCheck.checked),
           advisor_minimal: Boolean(advisorMinimalCheck && advisorMinimalCheck.checked),
           ...extraOptions,

@@ -546,18 +546,74 @@ input[type="text"]:focus,
 }
 
 .cve-panel,
-.takeover-panel {
+.takeover-panel,
+.email-auth-panel,
+.caa-panel {
   margin-top: 16px;
 }
 
 .cve-panel .panel-toolbar,
-.takeover-panel .panel-toolbar {
+.takeover-panel .panel-toolbar,
+.email-auth-panel .panel-toolbar,
+.caa-panel .panel-toolbar {
   margin-bottom: 6px;
 }
 
 .cve-panel .panel-toolbar h3,
-.takeover-panel .panel-toolbar h3 {
+.takeover-panel .panel-toolbar h3,
+.email-auth-panel .panel-toolbar h3,
+.caa-panel .panel-toolbar h3 {
   margin: 0;
+}
+
+.panel-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.record-code {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  word-break: break-all;
+  color: var(--text-primary);
+}
+
+.record-subnote {
+  margin-top: 4px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.caa-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.row-status-fail {
+  background: rgba(248, 81, 73, 0.14);
+}
+
+.row-status-fail td:first-child {
+  box-shadow: inset 3px 0 0 var(--sev-critical);
+}
+
+.row-status-weak {
+  background: rgba(210, 153, 34, 0.08);
+}
+
+.row-status-weak td:first-child {
+  box-shadow: inset 3px 0 0 var(--sev-medium);
+}
+
+.row-status-pass td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent-green);
 }
 
 .panel-caveat {

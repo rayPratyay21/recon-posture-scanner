@@ -85,6 +85,14 @@
               <span>Skip subdomain takeover check</span>
             </label>
             <label class="option-checkbox">
+              <input type="checkbox" id="skipEmailAuthCheck" />
+              <span>Skip email auth check</span>
+            </label>
+            <label class="option-checkbox">
+              <input type="checkbox" id="skipCaaCheck" />
+              <span>Skip CAA check</span>
+            </label>
+            <label class="option-checkbox">
               <input type="checkbox" id="skipAdvisorCheck" />
               <span>Skip AI Advisor</span>
             </label>
@@ -221,6 +229,30 @@
           </div>
           <p id="takeoverCaveat" class="muted panel-caveat hidden"></p>
           <div id="takeoverResultsBody"></div>
+        </section>
+
+        <section id="emailAuthPanel" class="card email-auth-panel">
+          <div class="panel-toolbar">
+            <h3>Email Authentication (SPF, DKIM, DMARC)</h3>
+            <div class="panel-badges">
+              <span id="emailAuthMailPolicyBadge" class="badge badge-info hidden"></span>
+              <span id="emailAuthStatusBadge" class="badge badge-info">—</span>
+            </div>
+          </div>
+          <p id="emailAuthCaveat" class="muted panel-caveat hidden"></p>
+          <div id="emailAuthResultsBody"></div>
+        </section>
+
+        <section id="caaPanel" class="card caa-panel">
+          <div class="panel-toolbar">
+            <h3>CAA (Certification Authority Authorization)</h3>
+            <div class="panel-badges">
+              <span id="caaPolicyBadge" class="badge badge-info hidden"></span>
+              <span id="caaStatusBadge" class="badge badge-info">—</span>
+            </div>
+          </div>
+          <p id="caaCaveat" class="muted panel-caveat hidden"></p>
+          <div id="caaResultsBody"></div>
         </section>
 
         <section id="advisorPanel" class="card advisor-panel hidden">
