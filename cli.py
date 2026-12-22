@@ -62,6 +62,16 @@ def _print_terminal_summary(result: dict[str, Any]) -> None:
             f"dmarc={dmarc_info.get('policy') or dmarc_info.get('status') or 'unknown'} | "
             f"dkim={','.join(dkim_found) if dkim_found else 'none'}"
         )
+    caa = result.get("caa_results") or {}
+    if caa:
+        caa_status = result.get("caa_status") or caa.get("caa_status") or "unknown"
+        caa_source = caa.get("resolved_domain") or "none"
+        caa_issue = [item.get("value") for item in (caa.get("issue") or []) if item.get("value")]
+        print(
+            f" CAA Check           : status={caa_status} | "
+            f"source={caa_source} | "
+            f"issue={','.join(caa_issue) if caa_issue else 'none'}"
+        )
     print("-" * 72)
     print(
         f" TLS / HTTPS         : https={http_tls.get('https_supported')} | "
@@ -178,6 +188,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip passive SPF, DKIM, and DMARC DNS authentication checks.",
     )
     parser.add_argument(
+        "--skip-caa",
+        action="store_true",
+        help="Skip passive CAA (Certification Authority Authorization) DNS checks.",
+    )
+    parser.add_argument(
         "--skip-advisor",
         action="store_true",
         help="Skip the optional Gemini AI 'what to do next' advisor.",
@@ -223,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
             skip_cve=args.skip_cve,
             skip_takeover_check=args.skip_takeover_check,
             skip_email_auth=args.skip_email_auth,
+            skip_caa=args.skip_caa,
             skip_advisor=args.skip_advisor,
             advisor_minimal=args.advisor_minimal,
         )

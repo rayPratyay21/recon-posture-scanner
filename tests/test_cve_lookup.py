@@ -312,6 +312,7 @@ def test_nvd_timeout_and_500_degrade_gracefully_and_runner_continues(tmp_path) -
         patch("scanner.runner.check_common_ports", return_value={"checked_ports": [80, 443], "open_ports": [], "errors": []}),
         patch("scanner.runner.run_passive_checks", return_value={"cookies": [], "exposed_paths": [], "notes": []}),
         patch("scanner.runner.collect_email_auth", return_value={"email_auth_status": "skipped", "does_not_send_mail": False, "spf": {"status": "skipped"}, "dmarc": {"status": "skipped"}, "dkim": {"status": "skipped", "selectors_found": []}, "notes": [], "errors": []}),
+        patch("scanner.runner.collect_caa", return_value={"caa_status": "skipped", "notes": [], "errors": []}),
         patch("scanner.cve_lookup.requests.get", side_effect=requests.ConnectionError("NVD offline")),
     ):
         scan_result = run_scan("example.com", authorized=True, save_to_db=False, db_path=db_file)

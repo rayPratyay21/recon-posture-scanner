@@ -112,6 +112,30 @@ def parse_crtsh_payload(entries: Any, domain: str) -> list[str]:
     return sorted(found)
 
 
+def parse_crtsh_wildcards(entries: Any, domain: str) -> list[str]:
+    """Extract, normalize, and deduplicate wildcard (*.) SANs from crt.sh JSON entries."""
+    if not isinstance(entries, list) or not domain:
+        return []
+
+    root = domain.lower().strip().rstrip(".")
+    suffix = f".{root}"
+    wildcards: set[str] = set()
+
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        raw_names = str(entry.get("name_value") or "")
+        for line in raw_names.splitlines():
+            candidate = line.strip().lower().rstrip(".")
+            if not candidate.startswith("*.") or "@" in candidate or " " in candidate:
+                continue
+            base = candidate[2:]
+            if base == root or base.endswith(suffix):
+                wildcards.add(candidate)
+
+    return sorted(wildcards)
+
+
 def fetch_crtsh_subdomains(domain: str, timeout: float = HTTP_TIMEOUT_SECONDS) -> dict[str, Any]:
     """Query crt.sh passively for Certificate Transparency subdomains."""
     url = f"https://crt.sh/?q=%25.{domain}&output=json"
@@ -119,18 +143,23 @@ def fetch_crtsh_subdomains(domain: str, timeout: float = HTTP_TIMEOUT_SECONDS) -
     try:
         resp = requests.get(url, headers=headers, timeout=timeout)
         if resp.status_code == 429:
-            return {"subdomains": [], "source": "crt.sh", "error": "crt.sh rate-limited (HTTP 429)"}
+            return {"subdomains": [], "wildcard_certs": [], "source": "crt.sh", "error": "crt.sh rate-limited (HTTP 429)"}
         if resp.status_code != 200:
-            return {"subdomains": [], "source": "crt.sh", "error": f"crt.sh returned HTTP {resp.status_code}"}
+            return {"subdomains": [], "wildcard_certs": [], "source": "crt.sh", "error": f"crt.sh returned HTTP {resp.status_code}"}
         try:
             payload = resp.json()
         except ValueError:
-            return {"subdomains": [], "source": "crt.sh", "error": "crt.sh returned non-JSON response"}
-        return {"subdomains": parse_crtsh_payload(payload, domain), "source": "crt.sh", "error": None}
+            return {"subdomains": [], "wildcard_certs": [], "source": "crt.sh", "error": "crt.sh returned non-JSON response"}
+        return {
+            "subdomains": parse_crtsh_payload(payload, domain),
+            "wildcard_certs": parse_crtsh_wildcards(payload, domain),
+            "source": "crt.sh",
+            "error": None,
+        }
     except requests.Timeout:
-        return {"subdomains": [], "source": "crt.sh", "error": f"crt.sh request timed out ({timeout:g}s limit)"}
+        return {"subdomains": [], "wildcard_certs": [], "source": "crt.sh", "error": f"crt.sh request timed out ({timeout:g}s limit)"}
     except requests.RequestException as exc:
-        return {"subdomains": [], "source": "crt.sh", "error": f"crt.sh request failed: {exc}"}
+        return {"subdomains": [], "wildcard_certs": [], "source": "crt.sh", "error": f"crt.sh request failed: {exc}"}
 
 
 def collect_dns_recon(
@@ -145,6 +174,8 @@ def collect_dns_recon(
         return {
             "records": {rtype: [] for rtype in RECORD_TYPES},
             "subdomains": [],
+            "wildcard_certs": [],
+            "crtsh_available": False,
             "errors": ["Target is an IP literal; DNS and crt.sh enumeration skipped."],
         }
 
@@ -183,5 +214,7 @@ def collect_dns_recon(
     return {
         "records": records,
         "subdomains": crt_res.get("subdomains", []),
+        "wildcard_certs": crt_res.get("wildcard_certs", []),
+        "crtsh_available": crt_res.get("error") is None,
         "errors": errors,
     }

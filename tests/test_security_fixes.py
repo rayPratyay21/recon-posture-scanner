@@ -137,6 +137,7 @@ def test_cli_flags_allow_private_and_timeout() -> None:
         skip_cve=False,
         skip_takeover_check=False,
         skip_email_auth=False,
+        skip_caa=False,
         skip_advisor=False,
         advisor_minimal=False,
     )

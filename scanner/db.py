@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS scans (
     takeover_results_json TEXT,
     email_auth_status TEXT,
     email_auth_json TEXT,
+    caa_status TEXT,
+    caa_results_json TEXT,
     advisor_status TEXT,
     advisor_results_json TEXT
 );
@@ -131,6 +133,8 @@ _SCANS_TABLE_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("takeover_results_json", "TEXT"),
     ("email_auth_status", "TEXT"),
     ("email_auth_json", "TEXT"),
+    ("caa_status", "TEXT"),
+    ("caa_results_json", "TEXT"),
     ("advisor_status", "TEXT"),
     ("advisor_results_json", "TEXT"),
 )
@@ -177,8 +181,9 @@ def save_scan(scan_result: dict[str, Any], db_path: str | None = None) -> int:
                 cdn_waf_detected, cve_lookup_status, cve_results_json,
                 takeover_check_status, takeover_results_json,
                 email_auth_status, email_auth_json,
+                caa_status, caa_results_json,
                 advisor_status, advisor_results_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 scan_result["target"],
@@ -201,6 +206,8 @@ def save_scan(scan_result: dict[str, Any], db_path: str | None = None) -> int:
                 json.dumps(scan_result.get("takeover_results") or {}),
                 scan_result.get("email_auth_status"),
                 json.dumps(scan_result.get("email_auth") or {}),
+                scan_result.get("caa_status"),
+                json.dumps(scan_result.get("caa_results") or {}),
                 scan_result.get("advisor_status"),
                 json.dumps(scan_result.get("advisor_results") or {}),
             ),
@@ -407,6 +414,8 @@ def get_scan(scan_id: int, db_path: str | None = None) -> dict[str, Any] | None:
         "takeover_results": json.loads(scan_row["takeover_results_json"]) if scan_row["takeover_results_json"] else {},
         "email_auth_status": scan_row["email_auth_status"],
         "email_auth": json.loads(scan_row["email_auth_json"]) if scan_row["email_auth_json"] else {},
+        "caa_status": scan_row["caa_status"],
+        "caa_results": json.loads(scan_row["caa_results_json"]) if scan_row["caa_results_json"] else {},
         "advisor_status": scan_row["advisor_status"],
         "advisor_results": json.loads(scan_row["advisor_results_json"]) if scan_row["advisor_results_json"] else {},
         "score": {

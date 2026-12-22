@@ -570,6 +570,7 @@ def test_api_scan_accepts_skip_cve_and_skip_takeover_flags_on_and_off(tmp_path, 
         patch("scanner.runner.check_common_ports", return_value=ports_stub),
         patch("scanner.runner.run_passive_checks", return_value=passive_stub),
         patch("scanner.runner.collect_email_auth", return_value={"email_auth_status": "skipped", "does_not_send_mail": False, "spf": {"status": "skipped"}, "dmarc": {"status": "skipped"}, "dkim": {"status": "skipped", "selectors_found": []}, "notes": [], "errors": []}),
+        patch("scanner.runner.collect_caa", return_value={"caa_status": "skipped", "notes": [], "errors": []}),
         patch(
             "scanner.runner.lookup_cves_for_tech_stack",
             side_effect=lambda **kwargs: (

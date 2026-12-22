@@ -22,6 +22,7 @@ from scanner import (
     normalize_target,
 )
 from scanner.ai_advisor import DEFAULT_GEMINI_MODEL, generate_advisor_suggestions
+from scanner.caa_check import apply_crtsh_wildcard_context, collect_caa
 from scanner.cve_lookup import lookup_cves_for_tech_stack
 from scanner.db import save_scan
 from scanner.dns_recon import collect_dns_recon
@@ -67,6 +68,7 @@ def run_scan(
     skip_cve: bool = False,
     skip_takeover_check: bool = False,
     skip_email_auth: bool = False,
+    skip_caa: bool = False,
     skip_advisor: bool = False,
     advisor_minimal: bool = False,
 ) -> dict[str, Any]:
@@ -91,7 +93,7 @@ def run_scan(
     is_ip = target_info["is_ip"]
     _block_private_targets(hostname, is_ip, allow_private)
 
-    with ThreadPoolExecutor(max_workers=min(5, MAX_WORKERS)) as pool:
+    with ThreadPoolExecutor(max_workers=min(6, MAX_WORKERS)) as pool:
         dns_future = pool.submit(collect_dns_recon, hostname, domain, is_ip, dns_lifetime, crt_timeout)
         whois_future = pool.submit(collect_whois, domain, is_ip, whois_timeout)
         http_future = pool.submit(inspect_http_and_tls, target_info, http_timeout)
@@ -103,12 +105,22 @@ def run_scan(
             dns_lifetime,
             skip_email_auth,
         )
+        caa_future = pool.submit(
+            collect_caa,
+            hostname,
+            is_ip,
+            dns_lifetime,
+            skip_caa,
+        )
 
         dns_result = dns_future.result()
         whois_result = whois_future.result()
         http_tls_result = http_future.result()
         port_result = port_future.result()
         email_auth_result = email_auth_future.result()
+        caa_result = caa_future.result()
+
+    caa_result = apply_crtsh_wildcard_context(caa_result, dns_result)
 
     tech_stack = fingerprint_target(
         headers=http_tls_result.get("headers"),
@@ -146,6 +158,7 @@ def run_scan(
 
     score_payload = score_posture(
         {
+            "dns": dns_result,
             "http_tls": http_tls_clean,
             "whois": whois_result,
             "tech_stack": tech_stack,
@@ -154,6 +167,7 @@ def run_scan(
             "cve_results": cve_results,
             "takeover_results": takeover_results,
             "email_auth": email_auth_result,
+            "caa_results": caa_result,
         }
     )
 
@@ -171,6 +185,8 @@ def run_scan(
     errors.extend(takeover_results.get("errors") or [])
     errors.extend(email_auth_result.get("notes") or [])
     errors.extend(email_auth_result.get("errors") or [])
+    errors.extend(caa_result.get("notes") or [])
+    errors.extend(caa_result.get("errors") or [])
     errors.extend(port_result.get("errors") or [])
     errors = list(dict.fromkeys(errors))
 
@@ -192,6 +208,8 @@ def run_scan(
         "takeover_results": takeover_results,
         "email_auth_status": email_auth_result.get("email_auth_status", "ok"),
         "email_auth": email_auth_result,
+        "caa_status": caa_result.get("caa_status", "ok"),
+        "caa_results": caa_result,
         "http_tls": http_tls_clean,
         "open_ports": port_result.get("open_ports") or [],
         "passive_checks": passive_checks,
@@ -265,6 +283,7 @@ def render_markdown_report(scan_result: dict[str, Any]) -> str:
         f"- CVE Lookup Status: {scan_result.get('cve_lookup_status') or 'unknown'}",
         f"- Subdomain Takeover Check Status: {scan_result.get('takeover_check_status') or 'unknown'}",
         f"- Email Auth Status: {scan_result.get('email_auth_status') or 'unknown'}",
+        f"- CAA Check Status: {scan_result.get('caa_status') or 'unknown'}",
         f"- AI Advisor Status: {scan_result.get('advisor_status') or 'skipped_no_key'}",
         "",
         "## Findings & Remediation",
@@ -379,6 +398,31 @@ def render_markdown_report(scan_result: dict[str, Any]) -> str:
         ]
         if not email_findings and (scan_result.get("email_auth_status") or email_auth.get("email_auth_status")) == "ok":
             lines.append("- Passing check: no email authentication deductions.")
+
+    caa_results = scan_result.get("caa_results") or {}
+    if caa_results:
+        caa_status = scan_result.get("caa_status") or caa_results.get("caa_status") or "unknown"
+        resolved_dom = caa_results.get("resolved_domain") or "None"
+        inherited_note = " (inherited from parent)" if caa_results.get("inherited") else ""
+        issue_vals = ", ".join(item.get("value", "") for item in (caa_results.get("issue") or []) if item.get("value"))
+        issuewild_vals = ", ".join(item.get("value", "") for item in (caa_results.get("issuewild") or []) if item.get("value"))
+        iodef_vals = ", ".join(item.get("value", "") for item in (caa_results.get("iodef") or []) if item.get("value"))
+        lines.extend(
+            [
+                "",
+                "## CAA (Certification Authority Authorization)",
+                f"- Status: {caa_status}",
+                f"- Resolved Domain: {resolved_dom}{inherited_note}",
+                f"- issue: {issue_vals or 'None'}",
+                f"- issuewild: {issuewild_vals or 'None'}",
+                f"- iodef: {iodef_vals or 'None'}",
+            ]
+        )
+        caa_findings = [
+            f for f in findings if f.get("category") == "Certificate Authority Authorization"
+        ]
+        if not caa_findings and caa_status == "ok":
+            lines.append("- Passing check: no CAA findings.")
 
     advisor_results = scan_result.get("advisor_results") or {}
     advisor_suggestions = advisor_results.get("suggestions") or []

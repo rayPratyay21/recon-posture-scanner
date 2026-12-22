@@ -6,6 +6,7 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from scanner.caa_check import evaluate_caa_findings
 from scanner.email_auth import evaluate_email_auth_findings
 
 SENSITIVE_PORTS: dict[int, str] = {
@@ -716,6 +717,33 @@ def _evaluate_email_auth(
         )
 
 
+def _evaluate_caa(
+    caa_result: dict[str, Any] | None,
+    findings: list[Finding],
+    dns_data: dict[str, Any] | None = None,
+) -> None:
+    """Evaluate CAA collector output and append findings within the overall score cap."""
+    if not caa_result or not isinstance(caa_result, dict):
+        return
+
+    raw_findings = evaluate_caa_findings(caa_result, dns_data=dns_data)
+    if not raw_findings:
+        return
+
+    for item in raw_findings:
+        findings.append(
+            Finding(
+                rule_id=str(item["rule_id"]),
+                category=str(item.get("category") or "Certificate Authority Authorization"),
+                severity=str(item.get("severity") or "Info"),
+                points_deducted=max(0, int(item.get("points_deducted") or 0)),
+                title=str(item.get("title") or ""),
+                evidence=str(item.get("evidence") or ""),
+                remediation=str(item.get("remediation") or ""),
+            )
+        )
+
+
 def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     """Evaluate collected scan artifacts and return deterministic score, grade, and findings."""
     findings: list[Finding] = []
@@ -728,6 +756,8 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     cve_results = scan_data.get("cve_results") or {}
     takeover_results = scan_data.get("takeover_results") or {}
     email_auth = scan_data.get("email_auth") or {}
+    caa_results = scan_data.get("caa_results") or scan_data.get("caa") or {}
+    dns_data = scan_data.get("dns")
 
     cdn_waf_detected = any(t.get("category") == "CDN/WAF" for t in tech_stack)
     waf_interference_suspected = cdn_waf_detected and _looks_like_waf_block(http_tls)
@@ -752,6 +782,7 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     _evaluate_cve_findings(cve_results, findings)
     _evaluate_takeover_findings(takeover_results, findings)
     _evaluate_email_auth(email_auth, findings)
+    _evaluate_caa(caa_results, findings, dns_data=dns_data)
 
     findings.sort(key=lambda f: (SEVERITY_ORDER.get(f.severity, 99), -f.points_deducted, f.rule_id))
 
