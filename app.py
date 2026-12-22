@@ -19,6 +19,12 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 load_dotenv()
 
 from scanner import AuthorizationRequiredError, InvalidTargetError, TIMEOUT_SECONDS
+from scanner.assistant import (
+    AssistantBusyError,
+    AssistantConfigError,
+    MAX_MESSAGE_LENGTH,
+    chat_with_assistant,
+)
 from scanner.db import delete_scan, get_scan, init_db, list_scans
 from scanner.runner import render_markdown_report, run_scan
 
@@ -84,19 +90,7 @@ def create_app(db_path: str | None = None) -> Flask:
     rate_lock = threading.Lock()
     init_db(resolved_db)
 
-    @app.get("/")
-    def serve_index() -> Response:
-        return send_from_directory(WEB_DIR, "index.html")
-
-    @app.get("/api/health")
-    def health() -> Response:
-        return jsonify({"status": "ok"})
-
-    @app.post("/api/scan")
-    def trigger_scan() -> tuple[Response, int] | Response:
-        if not _api_key_ok(api_key or ""):
-            return jsonify({"error": "Unauthorized. Valid X-API-Key header required."}), 401
-
+    def _check_rate_limit() -> tuple[Response, int] | None:
         client_ip = request.remote_addr or "unknown"
         now = time.monotonic()
         with rate_lock:
@@ -114,6 +108,24 @@ def create_app(db_path: str | None = None) -> Flask:
                     429,
                 )
             timestamps.append(now)
+        return None
+
+    @app.get("/")
+    def serve_index() -> Response:
+        return send_from_directory(WEB_DIR, "index.html")
+
+    @app.get("/api/health")
+    def health() -> Response:
+        return jsonify({"status": "ok"})
+
+    @app.post("/api/scan")
+    def trigger_scan() -> tuple[Response, int] | Response:
+        if not _api_key_ok(api_key or ""):
+            return jsonify({"error": "Unauthorized. Valid X-API-Key header required."}), 401
+
+        rate_limited = _check_rate_limit()
+        if rate_limited is not None:
+            return rate_limited
 
         payload: dict[str, Any] = request.get_json(silent=True) or {}
         target = str(payload.get("target") or "").strip()
@@ -211,6 +223,70 @@ def create_app(db_path: str | None = None) -> Flask:
         if not deleted:
             return jsonify({"error": f"Scan #{scan_id} not found."}), 404
         return jsonify({"deleted": True, "scan_id": scan_id})
+
+    @app.post("/api/assistant/chat")
+    def assistant_chat() -> tuple[Response, int] | Response:
+        if not _api_key_ok(api_key or ""):
+            return jsonify({"error": "Unauthorized. Valid X-API-Key header required."}), 401
+
+        rate_limited = _check_rate_limit()
+        if rate_limited is not None:
+            return rate_limited
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "JSON object payload is required."}), 400
+
+        raw_message = payload.get("message")
+        if not isinstance(raw_message, str):
+            return jsonify({"error": "Message must be a non-empty string."}), 400
+
+        message = raw_message.strip()
+        if not message:
+            return jsonify({"error": "Message cannot be empty."}), 400
+
+        if len(raw_message) > MAX_MESSAGE_LENGTH:
+            return (
+                jsonify(
+                    {
+                        "error": f"Message exceeds maximum length of {MAX_MESSAGE_LENGTH} characters."
+                    }
+                ),
+                400,
+            )
+
+        scan_id = payload.get("scan_id")
+        if scan_id is not None and (
+            isinstance(scan_id, bool) or not isinstance(scan_id, int) or scan_id <= 0
+        ):
+            return jsonify({"error": "scan_id must be a positive integer or null."}), 400
+
+        history = payload.get("history")
+        if history is None:
+            history = []
+        elif not isinstance(history, list):
+            return jsonify({"error": "history must be a list."}), 400
+
+        scan_record = None
+        if scan_id is not None:
+            scan_record = get_scan(scan_id, db_path=resolved_db)
+            if scan_record is None:
+                return jsonify({"error": f"Scan #{scan_id} not found."}), 404
+
+        try:
+            reply_payload = chat_with_assistant(
+                message,
+                scan_result=scan_record,
+                history=history,
+            )
+            return jsonify(reply_payload), 200
+        except AssistantConfigError:
+            return jsonify({"error": "Assistant not configured."}), 503
+        except AssistantBusyError:
+            return jsonify({"error": "Assistant is busy, try again."}), 503
+        except Exception:  # noqa: BLE001
+            app.logger.exception("Assistant chat failed")
+            return jsonify({"error": "Assistant is busy, try again."}), 503
 
     return app
 

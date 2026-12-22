@@ -3,8 +3,14 @@
 
   let activeScan = null;
   let activeSeverityFilter = "All";
+  let recentScans = [];
+  let assistantHistory = [];
+  let assistantPending = false;
 
   const SIDEBAR_STORAGE_KEY = "postureguard.sidebarCollapsed";
+  const MAX_ASSISTANT_HISTORY_TURNS = 10;
+  const MAX_ASSISTANT_MESSAGE_LENGTH = 2000;
+  const ALLOWED_ASSISTANT_ACTIONS = new Set(["run_scan", "view_scan", "export_json", "none"]);
   const mobileMediaQuery = window.matchMedia("(max-width: 900px)");
 
   const appShell = document.getElementById("appShell");
@@ -14,6 +20,8 @@
   const scanForm = document.getElementById("scanForm");
   const targetInput = document.getElementById("targetInput");
   const authorizedCheck = document.getElementById("authorizedCheck");
+  const skipCveCheck = document.getElementById("skipCveCheck");
+  const skipTakeoverCheck = document.getElementById("skipTakeoverCheck");
   const skipAdvisorCheck = document.getElementById("skipAdvisorCheck");
   const advisorMinimalCheck = document.getElementById("advisorMinimalCheck");
   const runScanBtn = document.getElementById("runScanBtn");
@@ -21,6 +29,16 @@
   const statusBanner = document.getElementById("statusBanner");
   const emptyState = document.getElementById("emptyState");
   const dashboardBody = document.getElementById("dashboardBody");
+  const scoreCard = document.getElementById("scoreCard");
+  const cdnWafIndicator = document.getElementById("cdnWafIndicator");
+  const cdnWafBadge = document.getElementById("cdnWafBadge");
+  const wafSignalsList = document.getElementById("wafSignalsList");
+  const cveStatusBadge = document.getElementById("cveStatusBadge");
+  const cveCaveat = document.getElementById("cveCaveat");
+  const cveResultsBody = document.getElementById("cveResultsBody");
+  const takeoverStatusBadge = document.getElementById("takeoverStatusBadge");
+  const takeoverCaveat = document.getElementById("takeoverCaveat");
+  const takeoverResultsBody = document.getElementById("takeoverResultsBody");
   const advisorPanel = document.getElementById("advisorPanel");
   const advisorStatusBadge = document.getElementById("advisorStatusBadge");
   const advisorNotice = document.getElementById("advisorNotice");
@@ -61,6 +79,14 @@
   const exportJsonBtn = document.getElementById("exportJsonBtn");
   const exportMdBtn = document.getElementById("exportMdBtn");
   const subdomainSearch = document.getElementById("subdomainSearch");
+  const assistantScanSelect = document.getElementById("assistantScanSelect");
+  const assistantClearBtn = document.getElementById("assistantClearBtn");
+  const assistantMessages = document.getElementById("assistantMessages");
+  const assistantEmptyHint = document.getElementById("assistantEmptyHint");
+  const assistantForm = document.getElementById("assistantForm");
+  const assistantInput = document.getElementById("assistantInput");
+  const assistantSendBtn = document.getElementById("assistantSendBtn");
+  const assistantCharCount = document.getElementById("assistantCharCount");
 
   function escapeHtml(value) {
     return String(value ?? "")
@@ -223,6 +249,42 @@
     document.getElementById("findingsCountValue").textContent = String(score.findings_count ?? 0);
     document.getElementById("criticalHighHint").textContent =
       `${counts.Critical || 0} Critical / ${counts.High || 0} High`;
+
+    const httpTls = scan.http_tls || {};
+    const wafSignals = Array.isArray(scan.waf_signals)
+      ? scan.waf_signals
+      : Array.isArray(httpTls.waf_signals)
+        ? httpTls.waf_signals
+        : [];
+    const cleanSignals = wafSignals
+      .map((sig) => String(sig ?? "").trim())
+      .filter(Boolean);
+
+    if (score.cdn_waf_detected === true) {
+      if (scoreCard) scoreCard.classList.add("has-cdn-waf");
+      cdnWafIndicator.classList.remove("hidden");
+      cdnWafBadge.textContent = "CDN/WAF detected: results may reflect the edge, not the origin.";
+      if (cleanSignals.length > 0) {
+        cdnWafBadge.title = `WAF signals: ${cleanSignals.join(", ")}`;
+        const signalNodes = cleanSignals.map((sig) => {
+          const li = document.createElement("li");
+          li.className = "waf-signal-pill";
+          li.textContent = sig;
+          return li;
+        });
+        wafSignalsList.replaceChildren(...signalNodes);
+        wafSignalsList.classList.remove("hidden");
+      } else {
+        cdnWafBadge.title = "Detected via passive CDN/WAF technology fingerprint.";
+        wafSignalsList.replaceChildren();
+        wafSignalsList.classList.add("hidden");
+      }
+    } else {
+      if (scoreCard) scoreCard.classList.remove("has-cdn-waf");
+      cdnWafIndicator.classList.add("hidden");
+      wafSignalsList.replaceChildren();
+      wafSignalsList.classList.add("hidden");
+    }
   }
 
   function renderFindingsTable(scan) {
@@ -470,6 +532,334 @@
     }
   }
 
+  function appendPlainMessagesList(container, items, className = "panel-notes-list") {
+    const clean = (Array.isArray(items) ? items : [])
+      .map((entry) => String(entry ?? "").trim())
+      .filter(Boolean);
+    if (!clean.length) return;
+    const ul = document.createElement("ul");
+    ul.className = className;
+    for (const msg of clean) {
+      const li = document.createElement("li");
+      li.textContent = msg;
+      ul.appendChild(li);
+    }
+    container.appendChild(ul);
+  }
+
+  function renderCveTable(container, matches) {
+    const rows = [];
+    for (const match of matches) {
+      if (!match || typeof match !== "object") continue;
+      const matchTech = String(match.tech_name || "").trim();
+      const matchVersion = String(match.version || "").trim();
+      const matchProduct = String(match.product || "").trim();
+      const cves = Array.isArray(match.cves) ? match.cves : [];
+
+      for (const cve of cves) {
+        if (!cve || typeof cve !== "object") continue;
+        const cveId = String(cve.cve_id || "").trim();
+        if (!cveId) continue;
+        const techName = String(cve.tech_name || matchTech || "Unknown").trim();
+        const techVer = String(cve.tech_version || matchVersion || "").trim();
+        const productName = String(cve.product || matchProduct || "").trim();
+        const cvssRaw = cve.cvss_score;
+        const cvssNum = typeof cvssRaw === "number"
+          ? cvssRaw
+          : (cvssRaw !== null && cvssRaw !== undefined && cvssRaw !== "" && !Number.isNaN(Number(cvssRaw))
+            ? Number(cvssRaw)
+            : null);
+        const cvssSeverity = String(cve.cvss_severity || "").trim();
+        const description = String(cve.description || "").trim();
+        rows.push({
+          cveId,
+          cvssNum,
+          cvssSeverity,
+          techName,
+          techVer,
+          productName,
+          description,
+        });
+      }
+    }
+
+    if (!rows.length) {
+      return false;
+    }
+
+    const tableWrap = document.createElement("div");
+    tableWrap.className = "table-wrap";
+    const table = document.createElement("table");
+    table.className = "data-table";
+
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const label of ["CVE ID", "CVSS Score", "Product & Version", "Details"]) {
+      const th = document.createElement("th");
+      th.textContent = label;
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const row of rows) {
+      const tr = document.createElement("tr");
+
+      const idTd = document.createElement("td");
+      idTd.className = "mono";
+      const link = document.createElement("a");
+      link.href = `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(row.cveId)}`;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.className = "nvd-link";
+      link.textContent = row.cveId;
+      idTd.appendChild(link);
+      tr.appendChild(idTd);
+
+      const cvssTd = document.createElement("td");
+      const cvssBadge = document.createElement("span");
+      const scoreClass = row.cvssNum === null
+        ? "badge-info"
+        : row.cvssNum >= 9.0
+          ? "badge-critical"
+          : row.cvssNum >= 7.0
+            ? "badge-high"
+            : row.cvssNum >= 4.0
+              ? "badge-medium"
+              : "badge-low";
+      cvssBadge.className = `badge ${scoreClass}`;
+      const scoreLabel = row.cvssNum !== null ? row.cvssNum.toFixed(1) : "Unscored";
+      cvssBadge.textContent = row.cvssSeverity ? `${scoreLabel} (${row.cvssSeverity})` : scoreLabel;
+      cvssTd.appendChild(cvssBadge);
+      tr.appendChild(cvssTd);
+
+      const prodTd = document.createElement("td");
+      const prodLabel = row.techVer ? `${row.techName} ${row.techVer}` : row.techName;
+      const prodTitle = document.createElement("strong");
+      prodTitle.textContent = prodLabel;
+      prodTd.appendChild(prodTitle);
+      if (row.productName && row.productName.toLowerCase() !== row.techName.toLowerCase()) {
+        const cpeProd = document.createElement("div");
+        cpeProd.className = "muted mono";
+        cpeProd.textContent = row.productName;
+        prodTd.appendChild(cpeProd);
+      }
+      tr.appendChild(prodTd);
+
+      const descTd = document.createElement("td");
+      descTd.className = "muted";
+      descTd.textContent = row.description || "See NVD detail page for full advisory.";
+      tr.appendChild(descTd);
+
+      tbody.appendChild(tr);
+    }
+
+    table.appendChild(tbody);
+    tableWrap.appendChild(table);
+    container.appendChild(tableWrap);
+    return true;
+  }
+
+  function renderCvePanel(scan) {
+    const cveResults = (scan && scan.cve_results) || {};
+    const rawStatus = scan.cve_lookup_status || cveResults.cve_lookup_status || "unknown";
+    const status = String(rawStatus).trim().toLowerCase();
+    const matches = Array.isArray(cveResults.matches) ? cveResults.matches : [];
+    const notes = Array.isArray(cveResults.notes) ? cveResults.notes : [];
+    const errors = Array.isArray(cveResults.errors) ? cveResults.errors : [];
+
+    cveStatusBadge.className = status === "ok"
+      ? "badge badge-ok"
+      : status === "skipped"
+        ? "badge badge-info"
+        : "badge badge-medium";
+    cveStatusBadge.textContent = String(rawStatus);
+
+    cveCaveat.classList.add("hidden");
+    cveCaveat.textContent = "";
+    cveResultsBody.replaceChildren();
+
+    if (status === "ok") {
+      const renderedMatches = renderCveTable(cveResultsBody, matches);
+      if (renderedMatches) {
+        cveCaveat.textContent =
+          "Heuristic match based on passive version-string matching; banners and assets may reflect vendor-backported patches or custom builds. Verify manually against the linked NVD CVE before treating as confirmed.";
+        cveCaveat.classList.remove("hidden");
+      } else {
+        const msg = document.createElement("p");
+        msg.className = "empty-hint";
+        msg.textContent = "No known CVEs matched the detected versions.";
+        cveResultsBody.appendChild(msg);
+      }
+      appendPlainMessagesList(cveResultsBody, notes);
+      return;
+    }
+
+    if (status === "unavailable" || status === "skipped") {
+      const msg = document.createElement("p");
+      msg.className = "empty-hint";
+      msg.textContent = status === "skipped"
+        ? "Status: skipped — CVE lookup was skipped for this scan."
+        : "Status: unavailable — NVD API could not be reached.";
+      cveResultsBody.appendChild(msg);
+      appendPlainMessagesList(cveResultsBody, notes);
+      appendPlainMessagesList(cveResultsBody, errors, "panel-errors-list");
+      return;
+    }
+
+    const fallbackMsg = document.createElement("p");
+    fallbackMsg.className = "empty-hint";
+    fallbackMsg.textContent = `CVE lookup status: ${String(rawStatus)}`;
+    cveResultsBody.appendChild(fallbackMsg);
+    if (matches.length > 0 && renderCveTable(cveResultsBody, matches)) {
+      cveCaveat.textContent =
+        "Heuristic match based on passive version-string matching; verify manually against the linked NVD CVE before treating as confirmed.";
+      cveCaveat.classList.remove("hidden");
+    }
+    appendPlainMessagesList(cveResultsBody, notes);
+    appendPlainMessagesList(cveResultsBody, errors, "panel-errors-list");
+  }
+
+  function formatTakeoverSignal(cand) {
+    const rawSignal = String(cand.signal || "").trim().toLowerCase();
+    if (rawSignal === "nxdomain" || cand.nxdomain === true) {
+      return "NXDOMAIN";
+    }
+    if (rawSignal === "http_fingerprint") {
+      return cand.http_status !== null && cand.http_status !== undefined
+        ? `HTTP fingerprint (HTTP ${cand.http_status})`
+        : "HTTP fingerprint";
+    }
+    return rawSignal || "unknown";
+  }
+
+  function renderTakeoverPanel(scan) {
+    const takeover = (scan && scan.takeover_results) || {};
+    const rawStatus = scan.takeover_check_status || takeover.takeover_check_status || "unknown";
+    const status = String(rawStatus).trim().toLowerCase();
+    const candidates = Array.isArray(takeover.candidates) ? takeover.candidates : [];
+    const checkedCount = typeof takeover.checked_count === "number" ? takeover.checked_count : 0;
+    const notes = Array.isArray(takeover.notes) ? takeover.notes : [];
+    const errors = Array.isArray(takeover.errors) ? takeover.errors : [];
+
+    takeoverCaveat.classList.add("hidden");
+    takeoverCaveat.textContent = "";
+    takeoverResultsBody.replaceChildren();
+
+    if (status === "skipped_enumeration_failed") {
+      takeoverStatusBadge.className = "badge badge-medium";
+      takeoverStatusBadge.textContent = "not checked";
+      const msg = document.createElement("p");
+      msg.className = "empty-hint";
+      msg.textContent =
+        "Not checked — crt.sh subdomain enumeration failed, so subdomains could not be evaluated.";
+      takeoverResultsBody.appendChild(msg);
+      appendPlainMessagesList(takeoverResultsBody, notes);
+      appendPlainMessagesList(takeoverResultsBody, errors, "panel-errors-list");
+      return;
+    }
+
+    if (status === "skipped" || status === "skipped_no_subdomains" || status === "unavailable") {
+      takeoverStatusBadge.className = status === "unavailable" ? "badge badge-medium" : "badge badge-info";
+      takeoverStatusBadge.textContent = status === "unavailable" ? "not checked (unavailable)" : "not checked";
+      const msg = document.createElement("p");
+      msg.className = "empty-hint";
+      if (status === "skipped") {
+        msg.textContent = "Not checked: subdomain takeover check was skipped for this scan.";
+      } else if (status === "skipped_no_subdomains") {
+        msg.textContent = "Not checked: no subdomains were discovered to evaluate.";
+      } else {
+        msg.textContent = "Not checked: subdomain takeover probes were unavailable or timed out.";
+      }
+      takeoverResultsBody.appendChild(msg);
+      appendPlainMessagesList(takeoverResultsBody, notes);
+      appendPlainMessagesList(takeoverResultsBody, errors, "panel-errors-list");
+      return;
+    }
+
+    takeoverCaveat.textContent =
+      "This is a fingerprint-based heuristic; manually verify before acting.";
+    takeoverCaveat.classList.remove("hidden");
+
+    if (candidates.length > 0) {
+      takeoverStatusBadge.className = status === "partial" ? "badge badge-medium" : "badge badge-high";
+      takeoverStatusBadge.textContent = String(rawStatus);
+
+      const tableWrap = document.createElement("div");
+      tableWrap.className = "table-wrap";
+      const table = document.createElement("table");
+      table.className = "data-table";
+
+      const thead = document.createElement("thead");
+      const headRow = document.createElement("tr");
+      for (const label of ["Subdomain", "CNAME Target", "Matched Service", "Signal"]) {
+        const th = document.createElement("th");
+        th.textContent = label;
+        headRow.appendChild(th);
+      }
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+
+      const tbody = document.createElement("tbody");
+      for (const cand of candidates) {
+        if (!cand || typeof cand !== "object") continue;
+        const tr = document.createElement("tr");
+
+        const subTd = document.createElement("td");
+        subTd.className = "mono";
+        subTd.textContent = String(cand.subdomain || "—");
+        tr.appendChild(subTd);
+
+        const cnameTd = document.createElement("td");
+        cnameTd.className = "mono";
+        cnameTd.textContent = String(cand.cname || "—");
+        tr.appendChild(cnameTd);
+
+        const serviceTd = document.createElement("td");
+        serviceTd.textContent = String(cand.service || "—");
+        tr.appendChild(serviceTd);
+
+        const signalTd = document.createElement("td");
+        const sigBadge = document.createElement("span");
+        sigBadge.className = "badge badge-high";
+        sigBadge.textContent = formatTakeoverSignal(cand);
+        signalTd.appendChild(sigBadge);
+        tr.appendChild(signalTd);
+
+        tbody.appendChild(tr);
+      }
+
+      table.appendChild(tbody);
+      tableWrap.appendChild(table);
+      takeoverResultsBody.appendChild(tableWrap);
+      appendPlainMessagesList(takeoverResultsBody, notes);
+      appendPlainMessagesList(takeoverResultsBody, errors, "panel-errors-list");
+      return;
+    }
+
+    if (status === "ok" || status === "partial") {
+      takeoverStatusBadge.className = status === "partial" ? "badge badge-medium" : "badge badge-ok";
+      takeoverStatusBadge.textContent = String(rawStatus);
+      const msg = document.createElement("p");
+      msg.className = "empty-hint";
+      msg.textContent = `No takeover candidates detected across ${checkedCount} checked subdomain(s).`;
+      takeoverResultsBody.appendChild(msg);
+      appendPlainMessagesList(takeoverResultsBody, notes);
+      appendPlainMessagesList(takeoverResultsBody, errors, "panel-errors-list");
+      return;
+    }
+
+    takeoverStatusBadge.className = "badge badge-info";
+    takeoverStatusBadge.textContent = String(rawStatus);
+    const msg = document.createElement("p");
+    msg.className = "empty-hint";
+    msg.textContent = `Subdomain takeover status: ${String(rawStatus)}`;
+    takeoverResultsBody.appendChild(msg);
+    appendPlainMessagesList(takeoverResultsBody, notes);
+    appendPlainMessagesList(takeoverResultsBody, errors, "panel-errors-list");
+  }
+
   function renderAdvisorPanel(scan) {
     const status = scan.advisor_status || (scan.advisor_results && scan.advisor_results.advisor_status) || "skipped_no_key";
     const advisor = scan.advisor_results || {};
@@ -550,6 +940,8 @@
     exportMdBtn.disabled = false;
 
     renderOverview(scan);
+    renderCvePanel(scan);
+    renderTakeoverPanel(scan);
     renderAdvisorPanel(scan);
     renderFindingsTable(scan);
     renderSubdomainsAndDns(scan);
@@ -557,11 +949,187 @@
     renderPorts(scan);
     renderHttpAndTls(scan);
     highlightActiveHistoryItem(scan.scan_id);
+    if (scan.scan_id) {
+      syncAssistantScanSelect(scan.scan_id);
+    }
 
     if (scan.errors && scan.errors.length) {
       showBanner(`Completed with collector notes: ${scan.errors.join(" | ")}`, "info");
     } else {
       hideBanner();
+    }
+  }
+
+  function switchWorkspaceTab(tabId) {
+    document.querySelectorAll(".workspace-tab-btn").forEach((btn) => {
+      const isActive = btn.dataset.workspaceTab === tabId;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", String(isActive));
+    });
+    document.querySelectorAll(".workspace-panel").forEach((panel) => {
+      panel.classList.toggle("active", panel.id === tabId);
+    });
+  }
+
+  function populateAssistantScanSelect(scans, preferredScanId = null) {
+    const previousValue = preferredScanId !== null && preferredScanId !== undefined
+      ? String(preferredScanId)
+      : assistantScanSelect.value;
+
+    const fragment = document.createDocumentFragment();
+    const noneOption = document.createElement("option");
+    noneOption.value = "";
+    noneOption.textContent = "No scan selected";
+    fragment.appendChild(noneOption);
+
+    for (const item of scans) {
+      const opt = document.createElement("option");
+      opt.value = String(item.scan_id);
+      const dateStr = String(item.scanned_at || "").slice(0, 10);
+      opt.textContent = `#${item.scan_id} - ${item.hostname} (Score ${item.posture_score}${dateStr ? `, ${dateStr}` : ""})`;
+      fragment.appendChild(opt);
+    }
+
+    assistantScanSelect.replaceChildren(fragment);
+    if (previousValue && Array.from(assistantScanSelect.options).some((o) => o.value === previousValue)) {
+      assistantScanSelect.value = previousValue;
+    } else {
+      assistantScanSelect.value = "";
+    }
+  }
+
+  function syncAssistantScanSelect(scanId) {
+    const targetVal = scanId ? String(scanId) : "";
+    if (!targetVal) return;
+    if (Array.from(assistantScanSelect.options).some((o) => o.value === targetVal)) {
+      assistantScanSelect.value = targetVal;
+    }
+  }
+
+  function findScanSummary(scanId) {
+    if (!scanId) return null;
+    const numericId = Number(scanId);
+    return recentScans.find((item) => Number(item.scan_id) === numericId) || null;
+  }
+
+  function promptAuthorizationFirst() {
+    const authLabel = authorizedCheck.closest(".auth-checkbox");
+    if (authLabel) {
+      authLabel.classList.remove("auth-highlight");
+      void authLabel.offsetWidth;
+      authLabel.classList.add("auth-highlight");
+      setTimeout(() => authLabel.classList.remove("auth-highlight"), 2000);
+    }
+    authorizedCheck.scrollIntoView({ behavior: "smooth", block: "center" });
+    authorizedCheck.focus();
+    showBanner(
+      "Authorization confirmation is required. Check the confirmation box before running a scan.",
+      "error"
+    );
+  }
+
+  function appendAssistantMessage(role, text, { proposedActions = [], scanId = null, isError = false } = {}) {
+    if (assistantEmptyHint) {
+      assistantEmptyHint.classList.add("hidden");
+    }
+
+    const wrapper = document.createElement("div");
+    wrapper.className = isError
+      ? "assistant-msg assistant-msg-error"
+      : role === "user"
+        ? "assistant-msg assistant-msg-user"
+        : "assistant-msg assistant-msg-bot";
+
+    const roleEl = document.createElement("div");
+    roleEl.className = "assistant-msg-role";
+    roleEl.textContent = isError ? "Assistant Error" : role === "user" ? "You" : "Assistant";
+    wrapper.appendChild(roleEl);
+
+    const bodyEl = document.createElement("div");
+    bodyEl.className = "assistant-msg-body";
+    bodyEl.textContent = String(text ?? "");
+    wrapper.appendChild(bodyEl);
+
+    if (Array.isArray(proposedActions) && proposedActions.length > 0) {
+      const actionsWrap = document.createElement("div");
+      actionsWrap.className = "assistant-proposed-actions";
+
+      for (const item of proposedActions) {
+        if (!item || typeof item !== "object") continue;
+        const actionType = String(item.action || "").trim().toLowerCase();
+        if (!ALLOWED_ASSISTANT_ACTIONS.has(actionType)) continue;
+
+        const card = document.createElement("div");
+        card.className = "assistant-action-card";
+
+        const head = document.createElement("div");
+        head.className = "assistant-action-head";
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "secondary-btn assistant-action-btn";
+        btn.textContent = String(item.label || actionType);
+        btn.dataset.assistantAction = actionType;
+        if (item.rationale) {
+          btn.dataset.rationale = String(item.rationale);
+        }
+        if (scanId !== null && scanId !== undefined) {
+          btn.dataset.scanId = String(scanId);
+        }
+
+        const badge = document.createElement("span");
+        badge.className = "badge badge-info mono";
+        badge.textContent = actionType;
+
+        head.appendChild(btn);
+        head.appendChild(badge);
+        card.appendChild(head);
+
+        if (item.rationale) {
+          const rationaleEl = document.createElement("div");
+          rationaleEl.className = "muted assistant-action-rationale";
+          rationaleEl.textContent = String(item.rationale);
+          card.appendChild(rationaleEl);
+        }
+
+        actionsWrap.appendChild(card);
+      }
+
+      if (actionsWrap.children.length > 0) {
+        wrapper.appendChild(actionsWrap);
+      }
+    }
+
+    assistantMessages.appendChild(wrapper);
+    assistantMessages.scrollTop = assistantMessages.scrollHeight;
+    return wrapper;
+  }
+
+  function appendThinkingIndicator() {
+    if (assistantEmptyHint) {
+      assistantEmptyHint.classList.add("hidden");
+    }
+    const thinkingEl = document.createElement("div");
+    thinkingEl.className = "assistant-msg assistant-msg-thinking";
+    thinkingEl.textContent = "thinking...";
+    assistantMessages.appendChild(thinkingEl);
+    assistantMessages.scrollTop = assistantMessages.scrollHeight;
+    return thinkingEl;
+  }
+
+  function setAssistantBusy(isBusy) {
+    assistantPending = isBusy;
+    assistantSendBtn.disabled = isBusy;
+    assistantInput.disabled = isBusy;
+    assistantSendBtn.textContent = isBusy ? "Sending..." : "Send";
+  }
+
+  function clearAssistantChat() {
+    assistantHistory = [];
+    assistantMessages.replaceChildren();
+    if (assistantEmptyHint) {
+      assistantEmptyHint.classList.remove("hidden");
+      assistantMessages.appendChild(assistantEmptyHint);
     }
   }
 
@@ -571,11 +1139,13 @@
     });
   }
 
-  async function loadHistory() {
+  async function loadHistory({ selectScanId = null } = {}) {
     try {
       const resp = await fetch("/api/scans");
       const data = await resp.json();
       const scans = data.scans || [];
+      recentScans = scans;
+      populateAssistantScanSelect(scans, selectScanId);
       if (!scans.length) {
         historyList.innerHTML = `<p class="empty-hint">No scans recorded yet.</p>`;
         return;
@@ -642,6 +1212,8 @@
         body: JSON.stringify({
           target,
           authorized: true,
+          skip_cve: Boolean(skipCveCheck && skipCveCheck.checked),
+          skip_takeover_check: Boolean(skipTakeoverCheck && skipTakeoverCheck.checked),
           skip_advisor: Boolean(skipAdvisorCheck && skipAdvisorCheck.checked),
           advisor_minimal: Boolean(advisorMinimalCheck && advisorMinimalCheck.checked),
           ...extraOptions,
@@ -653,7 +1225,7 @@
         return;
       }
       renderScan(data);
-      await loadHistory();
+      await loadHistory({ selectScanId: data.scan_id });
     } catch (err) {
       showBanner(`Network or API error: ${err.message}`, "error");
     } finally {
@@ -694,11 +1266,174 @@
 
     const item = event.target.closest(".history-item");
     if (item) {
+      switchWorkspaceTab("scanWorkspace");
       await loadScanById(Number(item.dataset.scanId));
     }
   });
 
-  refreshHistoryBtn.addEventListener("click", loadHistory);
+  refreshHistoryBtn.addEventListener("click", () => loadHistory());
+
+  document.querySelectorAll(".workspace-tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchWorkspaceTab(btn.dataset.workspaceTab);
+    });
+  });
+
+  assistantInput.addEventListener("input", () => {
+    assistantCharCount.textContent = `${assistantInput.value.length} / ${MAX_ASSISTANT_MESSAGE_LENGTH}`;
+  });
+
+  assistantInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      assistantForm.requestSubmit();
+    }
+  });
+
+  assistantClearBtn.addEventListener("click", () => {
+    clearAssistantChat();
+  });
+
+  assistantForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (assistantPending) return;
+
+    const rawValue = assistantInput.value;
+    const message = rawValue.trim();
+    if (!message) return;
+    if (rawValue.length > MAX_ASSISTANT_MESSAGE_LENGTH) {
+      appendAssistantMessage(
+        "assistant",
+        `Message exceeds maximum length of ${MAX_ASSISTANT_MESSAGE_LENGTH} characters.`,
+        { isError: true }
+      );
+      return;
+    }
+
+    const scanId = assistantScanSelect.value ? Number(assistantScanSelect.value) : null;
+    const historyToSend = assistantHistory.slice(-MAX_ASSISTANT_HISTORY_TURNS);
+
+    appendAssistantMessage("user", message);
+    assistantInput.value = "";
+    assistantCharCount.textContent = `0 / ${MAX_ASSISTANT_MESSAGE_LENGTH}`;
+
+    setAssistantBusy(true);
+    const thinkingEl = appendThinkingIndicator();
+
+    try {
+      const resp = await fetch("/api/assistant/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          scan_id: scanId,
+          message,
+          history: historyToSend,
+        }),
+      });
+      let data = {};
+      try {
+        data = await resp.json();
+      } catch (_) {
+        data = {};
+      }
+      thinkingEl.remove();
+
+      if (!resp.ok) {
+        appendAssistantMessage(
+          "assistant",
+          data.error || "Assistant request failed. Please try again.",
+          { isError: true }
+        );
+        return;
+      }
+
+      const replyText = String(data.reply || "");
+      const proposedActions = Array.isArray(data.proposed_actions) ? data.proposed_actions : [];
+
+      assistantHistory.push({ role: "user", content: message });
+      assistantHistory.push({ role: "assistant", content: replyText });
+      if (assistantHistory.length > MAX_ASSISTANT_HISTORY_TURNS) {
+        assistantHistory = assistantHistory.slice(-MAX_ASSISTANT_HISTORY_TURNS);
+      }
+
+      appendAssistantMessage("assistant", replyText, {
+        proposedActions,
+        scanId: data.scan_id ?? scanId,
+      });
+    } catch (err) {
+      thinkingEl.remove();
+      appendAssistantMessage(
+        "assistant",
+        `Network or API error: ${err.message}`,
+        { isError: true }
+      );
+    } finally {
+      setAssistantBusy(false);
+      assistantInput.focus();
+    }
+  });
+
+  assistantMessages.addEventListener("click", async (event) => {
+    const btn = event.target.closest("[data-assistant-action]");
+    if (!btn) return;
+
+    const action = btn.dataset.assistantAction;
+    if (!ALLOWED_ASSISTANT_ACTIONS.has(action)) return;
+
+    const btnScanId = btn.dataset.scanId ? Number(btn.dataset.scanId) : null;
+    const selectedScanId = assistantScanSelect.value ? Number(assistantScanSelect.value) : null;
+    const resolvedScanId = btnScanId || selectedScanId || (activeScan && activeScan.scan_id) || null;
+
+    if (action === "run_scan") {
+      const matchedSummary = findScanSummary(resolvedScanId);
+      const fallbackTarget =
+        (matchedSummary && (matchedSummary.target || matchedSummary.hostname)) ||
+        (activeScan && (activeScan.target || activeScan.hostname)) ||
+        "";
+      if (!targetInput.value.trim() && fallbackTarget) {
+        targetInput.value = fallbackTarget;
+      }
+      const target = targetInput.value.trim();
+
+      if (!authorizedCheck.checked) {
+        promptAuthorizationFirst();
+        return;
+      }
+      if (!target) {
+        targetInput.focus();
+        showBanner("Please enter an authorized target domain or URL before running a scan.", "error");
+        return;
+      }
+
+      switchWorkspaceTab("scanWorkspace");
+      await executeScan(target);
+      return;
+    }
+
+    if (action === "view_scan") {
+      if (!resolvedScanId) {
+        showBanner("Select a scan in the Assistant or History sidebar first.", "error");
+        return;
+      }
+      switchWorkspaceTab("scanWorkspace");
+      await loadScanById(resolvedScanId);
+      return;
+    }
+
+    if (action === "export_json") {
+      if (!resolvedScanId) {
+        showBanner("Select a scan first to export JSON.", "error");
+        return;
+      }
+      window.location.href = `/api/scans/${encodeURIComponent(resolvedScanId)}/export?format=json`;
+      return;
+    }
+
+    if (action === "none") {
+      const rationale = btn.dataset.rationale || "Advisory note only — no automated action.";
+      showBanner(rationale, "info");
+    }
+  });
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {

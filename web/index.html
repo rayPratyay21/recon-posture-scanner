@@ -77,6 +77,14 @@
           </label>
           <div class="scan-options">
             <label class="option-checkbox">
+              <input type="checkbox" id="skipCveCheck" />
+              <span>Skip CVE lookup</span>
+            </label>
+            <label class="option-checkbox">
+              <input type="checkbox" id="skipTakeoverCheck" />
+              <span>Skip subdomain takeover check</span>
+            </label>
+            <label class="option-checkbox">
               <input type="checkbox" id="skipAdvisorCheck" />
               <span>Skip AI Advisor</span>
             </label>
@@ -95,7 +103,27 @@
 
       <div id="statusBanner" class="status-banner hidden" role="alert"></div>
 
-      <section id="emptyState" class="empty-state">
+      <nav class="workspace-tabs" role="tablist" aria-label="Workspace sections">
+        <button
+          type="button"
+          class="workspace-tab-btn active"
+          data-workspace-tab="scanWorkspace"
+          role="tab"
+          aria-selected="true"
+          aria-controls="scanWorkspace"
+        >Scan Dashboard</button>
+        <button
+          type="button"
+          class="workspace-tab-btn"
+          data-workspace-tab="assistantWorkspace"
+          role="tab"
+          aria-selected="false"
+          aria-controls="assistantWorkspace"
+        >Assistant</button>
+      </nav>
+
+      <div id="scanWorkspace" class="workspace-panel active">
+        <section id="emptyState" class="empty-state">
         <div class="empty-card">
           <h2>Ready for Passive Security Posture Assessment</h2>
           <p>Enter an authorized domain or URL above, confirm authorization, and click <strong>Run Scan</strong> — or select a previous scan from the SQLite history sidebar.</p>
@@ -123,20 +151,26 @@
         </section>
 
         <section class="overview-grid">
-          <article class="card score-card">
-            <div class="score-ring-wrap">
-              <svg class="score-ring" viewBox="0 0 120 120" aria-hidden="true">
-                <circle class="ring-track" cx="60" cy="60" r="50" />
-                <circle class="ring-progress" id="scoreRingCircle" cx="60" cy="60" r="50" />
-              </svg>
-              <div class="score-ring-text">
-                <span id="postureScoreValue">0</span>
-                <small>/ 100</small>
+          <article class="card score-card" id="scoreCard">
+            <div class="score-card-main">
+              <div class="score-ring-wrap">
+                <svg class="score-ring" viewBox="0 0 120 120" aria-hidden="true">
+                  <circle class="ring-track" cx="60" cy="60" r="50" />
+                  <circle class="ring-progress" id="scoreRingCircle" cx="60" cy="60" r="50" />
+                </svg>
+                <div class="score-ring-text">
+                  <span id="postureScoreValue">0</span>
+                  <small>/ 100</small>
+                </div>
+              </div>
+              <div class="score-details">
+                <span class="card-label">Security Score</span>
+                <span id="exposureScoreText" class="muted">Exposure Risk: 0/100</span>
               </div>
             </div>
-            <div class="score-details">
-              <span class="card-label">Security Score</span>
-              <span id="exposureScoreText" class="muted">Exposure Risk: 0/100</span>
+            <div id="cdnWafIndicator" class="cdn-waf-indicator hidden">
+              <span id="cdnWafBadge" class="badge badge-medium cdn-waf-badge">CDN/WAF detected: results may reflect the edge, not the origin.</span>
+              <ul id="wafSignalsList" class="waf-signals-list hidden"></ul>
             </div>
           </article>
 
@@ -169,6 +203,24 @@
             <strong id="findingsCountValue" class="metric-value">0</strong>
             <span id="criticalHighHint" class="muted">0 Critical / 0 High</span>
           </article>
+        </section>
+
+        <section id="cvePanel" class="card cve-panel">
+          <div class="panel-toolbar">
+            <h3>Known CVEs (NVD Cross-Reference)</h3>
+            <span id="cveStatusBadge" class="badge badge-info">—</span>
+          </div>
+          <p id="cveCaveat" class="muted panel-caveat hidden"></p>
+          <div id="cveResultsBody"></div>
+        </section>
+
+        <section id="takeoverPanel" class="card takeover-panel">
+          <div class="panel-toolbar">
+            <h3>Subdomain Takeover Check</h3>
+            <span id="takeoverStatusBadge" class="badge badge-info">—</span>
+          </div>
+          <p id="takeoverCaveat" class="muted panel-caveat hidden"></p>
+          <div id="takeoverResultsBody"></div>
         </section>
 
         <section id="advisorPanel" class="card advisor-panel hidden">
@@ -301,6 +353,52 @@
           </div>
         </section>
       </div>
+      </div>
+
+      <section id="assistantWorkspace" class="workspace-panel" aria-label="AI Security Assistant">
+        <div class="card assistant-panel">
+          <div class="assistant-header">
+            <div>
+              <h3>Security Posture Assistant <span class="badge badge-info">Advisory Only</span></h3>
+              <p class="muted assistant-subtitle">
+                Ask questions about a scan, request hardening advice, or review proposed next steps. History stays in page memory only.
+              </p>
+            </div>
+            <div class="assistant-controls">
+              <label class="assistant-picker-label" for="assistantScanSelect">Scan Context</label>
+              <select id="assistantScanSelect" class="mini-select" aria-label="Select scan context">
+                <option value="">No scan selected</option>
+              </select>
+              <button type="button" id="assistantClearBtn" class="secondary-btn assistant-clear-btn">Clear Chat</button>
+            </div>
+          </div>
+
+          <div id="assistantMessages" class="assistant-messages" aria-live="polite">
+            <p class="empty-hint" id="assistantEmptyHint">
+              Select a scan above (or leave "No scan selected") and ask a defensive security question below.
+            </p>
+          </div>
+
+          <form id="assistantForm" class="assistant-form" autocomplete="off">
+            <div class="assistant-input-wrap">
+              <textarea
+                id="assistantInput"
+                class="assistant-textarea"
+                rows="2"
+                maxlength="2000"
+                placeholder="Ask about scan findings, remediation priority, or next steps (max 2,000 characters)..."
+                aria-label="Message to AI security assistant"
+                required
+              ></textarea>
+              <button type="submit" id="assistantSendBtn" class="primary-btn">Send</button>
+            </div>
+            <div class="assistant-form-meta">
+              <span class="muted">Advisory only: proposed action buttons always require your click and target authorization.</span>
+              <span id="assistantCharCount" class="muted mono">0 / 2000</span>
+            </div>
+          </form>
+        </div>
+      </section>
     </main>
   </div>
 
