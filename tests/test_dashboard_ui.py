@@ -46,6 +46,8 @@ def test_index_html_has_skip_checkboxes_and_result_panels(tmp_path) -> None:
         "skipEmailAuthCheck",
         "skipCaaCheck",
         "skipHstsPreloadCheck",
+        "skipBreachCheck",
+        "originDiscoveryCheck",
         "skipAdvisorCheck",
         "advisorMinimalCheck",
         "cdnWafIndicator",
@@ -69,6 +71,15 @@ def test_index_html_has_skip_checkboxes_and_result_panels(tmp_path) -> None:
         "caaStatusBadge",
         "caaCaveat",
         "caaResultsBody",
+        "breachLeakPanel",
+        "breachLeakStatusBadge",
+        "breachLeakCaveat",
+        "breachLeakResultsBody",
+        "breachLeakAttribution",
+        "originDiscoveryPanel",
+        "originDiscoveryStatusBadge",
+        "originDiscoveryCaveat",
+        "originDiscoveryResultsBody",
         "hstsPreloadDetails",
         "hstsPreloadValue",
     ):
@@ -99,11 +110,23 @@ def test_index_html_has_skip_checkboxes_and_result_panels(tmp_path) -> None:
     assert attrs_hsts.get("type") == "checkbox"
     assert "checked" not in attrs_hsts
 
+    tag_breach, attrs_breach = parser.by_id["skipBreachCheck"]
+    assert tag_breach == "input"
+    assert attrs_breach.get("type") == "checkbox"
+    assert "checked" not in attrs_breach
+
+    tag_origin, attrs_origin = parser.by_id["originDiscoveryCheck"]
+    assert tag_origin == "input"
+    assert attrs_origin.get("type") == "checkbox"
+    assert "checked" not in attrs_origin
+
     assert "Skip CVE lookup" in html
     assert "Skip subdomain takeover check" in html
     assert "Skip email auth check" in html
     assert "Skip CAA check" in html
     assert "Skip HSTS preload check" in html
+    assert "Skip breach/leak check" in html
+    assert "Origin exposure discovery (opt-in, passive)" in html
 
 
 def test_app_js_keeps_advisor_module_actions_and_never_uses_unescaped_innerhtml() -> None:
@@ -139,6 +162,8 @@ def test_app_js_keeps_advisor_module_actions_and_never_uses_unescaped_innerhtml(
             "takeoverCaveat",
             "emailAuth",
             "caa",
+            "breachLeak",
+            "originDiscovery",
             "hstsPreload",
             "assistant",
         ):
@@ -340,12 +365,16 @@ function collectLinks(node, out = []) {
   const skipEmailAuthCheck = byId.get("skipEmailAuthCheck");
   const skipCaaCheck = byId.get("skipCaaCheck");
   const skipHstsPreloadCheck = byId.get("skipHstsPreloadCheck");
+  const skipBreachCheck = byId.get("skipBreachCheck");
+  const originDiscoveryCheck = byId.get("originDiscoveryCheck");
 
   assert.equal(skipCveCheck.checked, false);
   assert.equal(skipTakeoverCheck.checked, false);
   assert.equal(skipEmailAuthCheck.checked, false);
   assert.equal(skipCaaCheck.checked, false);
   assert.equal(skipHstsPreloadCheck.checked, false);
+  assert.equal(skipBreachCheck.checked, false);
+  assert.equal(originDiscoveryCheck.checked, false);
 
   authorizedCheck.checked = true;
   targetInput.value = "example.com";
@@ -441,6 +470,8 @@ function collectLinks(node, out = []) {
   assert.equal(sent1.skip_email_auth, false);
   assert.equal(sent1.skip_caa, false);
   assert.equal(sent1.skip_hsts_preload, false);
+  assert.equal(sent1.skip_breach_check, false);
+  assert.equal(sent1.origin_discovery, false);
 
   // CDN/WAF badge and signals shown, not added to findings
   const cdnWafIndicator = byId.get("cdnWafIndicator");
@@ -1652,6 +1683,7 @@ def test_api_scan_accepts_skip_cve_and_skip_takeover_flags_on_and_off(tmp_path, 
         patch("scanner.runner.collect_email_auth", return_value={"email_auth_status": "skipped", "does_not_send_mail": False, "spf": {"status": "skipped"}, "dmarc": {"status": "skipped"}, "dkim": {"status": "skipped", "selectors_found": []}, "notes": [], "errors": []}),
         patch("scanner.runner.collect_caa", return_value={"caa_status": "skipped", "notes": [], "errors": []}),
         patch("scanner.runner.collect_hsts_preload", return_value={"hsts_preload_status": "skipped", "list_status": "unknown", "notes": [], "errors": []}),
+        patch("scanner.runner.collect_breach_leak", return_value={"breach_leak_status": "skipped", "notes": [], "errors": []}),
         patch(
             "scanner.runner.lookup_cves_for_tech_stack",
             side_effect=lambda **kwargs: (

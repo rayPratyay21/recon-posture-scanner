@@ -153,6 +153,7 @@ def test_no_caa_at_subdomain_inherits_from_parent_and_stops_at_public_suffix() -
         patch("scanner.runner.check_subdomain_takeovers", return_value={"takeover_check_status": "ok", "checked_count": 1, "candidates": [], "notes": [], "errors": []}),
         patch("scanner.runner.collect_email_auth", return_value={"email_auth_status": "skipped", "does_not_send_mail": False, "spf": {"status": "skipped"}, "dmarc": {"status": "skipped"}, "dkim": {"status": "skipped", "selectors_found": []}, "notes": [], "errors": []}),
         patch("scanner.runner.collect_hsts_preload", return_value={"hsts_preload_status": "skipped", "list_status": "unknown", "notes": [], "errors": []}),
+        patch("scanner.runner.collect_breach_leak", return_value={"breach_leak_status": "skipped", "notes": [], "errors": []}),
         patch("scanner.caa_check.create_public_resolver", return_value=_make_caa_resolver({"sub.example.com": dns.resolver.NoAnswer(), "example.com": ['0 issue "digicert.com"', '0 iodef "mailto:sec@example.com"']})[0]),
     ):
         full_scan = run_scan("sub.example.com", authorized=True, save_to_db=False)
@@ -472,6 +473,7 @@ def test_cli_api_markdown_and_runner_skip_caa_integration(tmp_path, monkeypatch)
         patch("scanner.runner.check_subdomain_takeovers", return_value={"takeover_check_status": "skipped_no_subdomains", "checked_count": 0, "candidates": [], "notes": [], "errors": []}),
         patch("scanner.runner.collect_email_auth", return_value={"email_auth_status": "skipped", "does_not_send_mail": False, "spf": {"status": "skipped"}, "dmarc": {"status": "skipped"}, "dkim": {"status": "skipped", "selectors_found": []}, "notes": [], "errors": []}),
         patch("scanner.runner.collect_hsts_preload", return_value={"hsts_preload_status": "skipped", "list_status": "unknown", "notes": [], "errors": []}),
+        patch("scanner.runner.collect_breach_leak", return_value={"breach_leak_status": "skipped", "notes": [], "errors": []}),
         patch("scanner.caa_check.create_public_resolver") as mock_caa_res,
     ):
         skipped_res = run_scan("example.com", authorized=True, save_to_db=False, skip_caa=True)
@@ -513,6 +515,7 @@ def test_run_scan_end_to_end_caa_rules_and_overall_score_cap() -> None:
         patch("scanner.runner.check_subdomain_takeovers", return_value={"takeover_check_status": "skipped_no_subdomains", "checked_count": 0, "candidates": [], "notes": [], "errors": []}),
         patch("scanner.runner.collect_email_auth", return_value={"email_auth_status": "skipped", "does_not_send_mail": False, "spf": {"status": "skipped"}, "dmarc": {"status": "skipped"}, "dkim": {"status": "skipped", "selectors_found": []}, "notes": [], "errors": []}),
         patch("scanner.runner.collect_hsts_preload", return_value={"hsts_preload_status": "skipped", "list_status": "unknown", "notes": [], "errors": []}),
+        patch("scanner.runner.collect_breach_leak", return_value={"breach_leak_status": "skipped", "notes": [], "errors": []}),
         patch("scanner.caa_check.create_public_resolver", return_value=_make_caa_resolver({})[0]),
     ):
         missing_scan = run_scan("example.com", authorized=True, save_to_db=False)
@@ -530,6 +533,7 @@ def test_run_scan_end_to_end_caa_rules_and_overall_score_cap() -> None:
         patch("scanner.runner.check_subdomain_takeovers", return_value={"takeover_check_status": "skipped_enumeration_failed", "checked_count": 0, "candidates": [], "notes": [], "errors": []}),
         patch("scanner.runner.collect_email_auth", return_value={"email_auth_status": "skipped", "does_not_send_mail": False, "spf": {"status": "skipped"}, "dmarc": {"status": "skipped"}, "dkim": {"status": "skipped", "selectors_found": []}, "notes": [], "errors": []}),
         patch("scanner.runner.collect_hsts_preload", return_value={"hsts_preload_status": "skipped", "list_status": "unknown", "notes": [], "errors": []}),
+        patch("scanner.runner.collect_breach_leak", return_value={"breach_leak_status": "skipped", "notes": [], "errors": []}),
         patch("scanner.caa_check.create_public_resolver", return_value=_make_caa_resolver({"example.com": ['0 issue "letsencrypt.org"', '0 iodef "mailto:sec@example.com"']})[0]),
     ):
         unavail_scan = run_scan("example.com", authorized=True, save_to_db=False)

@@ -13,8 +13,24 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from scanner import AuthorizationRequiredError, InvalidTargetError, TIMEOUT_SECONDS
+from scanner.breach_leak import HIBP_ATTRIBUTION
 from scanner.hsts_preload import format_preload_status_label
 from scanner.runner import render_markdown_report, run_scan
+
+
+def _format_breach_source_status(raw_status: Any) -> str:
+    norm = str(raw_status or "unknown").strip().lower()
+    if norm == "skipped_no_key":
+        return "skipped (no key)"
+    if norm == "skipped_no_token":
+        return "skipped (no token)"
+    if norm == "not_verified":
+        return "not verified (HTTP 403)"
+    if norm == "rate_limited":
+        return "rate limited"
+    if norm == "skipped_ip":
+        return "skipped (IP literal)"
+    return norm or "unknown"
 
 
 def _print_terminal_summary(result: dict[str, Any]) -> None:
@@ -101,6 +117,68 @@ def _print_terminal_summary(result: dict[str, Any]) -> None:
             for p in open_ports
         ]
         print(f" Open Ports          : {', '.join(port_labels)}")
+
+    breach_leak = result.get("breach_leak") or {}
+    if breach_leak:
+        hibp_cat = breach_leak.get("hibp_catalogue") or {}
+        hibp_dom = breach_leak.get("hibp_domain") or {}
+        gh_code = breach_leak.get("github_code") or {}
+        cat_breaches = hibp_cat.get("breaches") or []
+        dom_breaches = hibp_dom.get("breach_names") or []
+        gh_candidates = gh_code.get("candidates") or []
+        print("-" * 72)
+        print(" Breach & Leak Exposure:")
+        print(f"   HIBP Breach Catalogue : {_format_breach_source_status(hibp_cat.get('status'))}")
+        print(f"   HIBP Domain Search    : {_format_breach_source_status(hibp_dom.get('status'))}")
+        print(f"   GitHub Code Search    : {_format_breach_source_status(gh_code.get('status'))}")
+        if cat_breaches:
+            breach_summary = ", ".join(
+                f"{b.get('Name')} ({b.get('BreachDate')})" for b in cat_breaches
+            )
+        else:
+            breach_summary = "None"
+        print(f"   Breaches (A)          : {breach_summary}")
+        alias_count = int(hibp_dom.get("alias_count") or 0)
+        dom_suffix = f" (breaches: {', '.join(dom_breaches)})" if dom_breaches else ""
+        print(f"   Affected Aliases (B)  : {alias_count}{dom_suffix}")
+        if gh_candidates:
+            repo_paths = ", ".join(
+                f"{c.get('repository')}/{c.get('path')}".strip("/") for c in gh_candidates[:5]
+            )
+        else:
+            repo_paths = "None"
+        print(f"   GitHub Candidates (C) : {repo_paths}")
+        print(f"   Attribution           : {breach_leak.get('attribution') or HIBP_ATTRIBUTION}")
+
+    origin_disc = result.get("origin_discovery") or {}
+    origin_status = result.get("origin_discovery_status") or origin_disc.get("origin_discovery_status") or "not_run"
+    print("-" * 72)
+    print(" Origin Exposure:")
+    if origin_status == "not_run":
+        print("   Status                : not run (opt-in)")
+    else:
+        sources = origin_disc.get("sources") or {}
+        print(f"   Status                : {origin_status}")
+        print(f"   Unproxied DNS (A)     : {(sources.get('unproxied_dns') or {}).get('status') or 'unknown'}")
+        print(f"   Mail Infra (B)        : {(sources.get('mail_infra') or {}).get('status') or 'unknown'}")
+        print(f"   CDN Range Filter (C)  : {(sources.get('cdn_ranges') or {}).get('status') or 'unknown'}")
+        print(f"   Historical DNS (D)    : {(sources.get('historical_dns') or {}).get('status') or 'unknown'}")
+        dropped_priv = int(origin_disc.get("dropped_private_count") or 0)
+        if dropped_priv > 0:
+            print(f"   Private IPs Dropped   : {dropped_priv}")
+        origin_cands = origin_disc.get("candidates") or []
+        if not origin_cands:
+            print("   Candidates            : None")
+        else:
+            print("   Caveat                : unverified candidate. Shared hosting and reused IPs can produce false matches.")
+            for cand in origin_cands:
+                srcs = ", ".join(cand.get("sources") or []) or "unknown"
+                hosts = ", ".join(cand.get("hostnames") or []) or "none"
+                ptr = cand.get("ptr") or "none"
+                print(
+                    f"   - {cand.get('ip')} | confidence={cand.get('confidence')} | "
+                    f"sources={srcs} | hostnames={hosts} | ptr={ptr}"
+                )
 
     print("-" * 72)
     print(" FINDINGS & DEDUCTIONS:")
@@ -202,6 +280,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip querying the public HSTS preload list (hstspreload.org).",
     )
     parser.add_argument(
+        "--skip-breach-check",
+        action="store_true",
+        help="Skip passive third-party breach and leak exposure checks (HIBP & GitHub).",
+    )
+    parser.add_argument(
+        "--origin-discovery",
+        action="store_true",
+        help="Opt-in passive origin-exposure discovery for CDN-fronted targets (DNS & third-party indexes only).",
+    )
+    parser.add_argument(
         "--skip-advisor",
         action="store_true",
         help="Skip the optional Gemini AI 'what to do next' advisor.",
@@ -249,6 +337,8 @@ def main(argv: list[str] | None = None) -> int:
             skip_email_auth=args.skip_email_auth,
             skip_caa=args.skip_caa,
             skip_hsts_preload=args.skip_hsts_preload,
+            skip_breach_check=args.skip_breach_check,
+            origin_discovery=args.origin_discovery,
             skip_advisor=args.skip_advisor,
             advisor_minimal=args.advisor_minimal,
         )

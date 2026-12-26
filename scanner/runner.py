@@ -22,6 +22,7 @@ from scanner import (
     normalize_target,
 )
 from scanner.ai_advisor import DEFAULT_GEMINI_MODEL, generate_advisor_suggestions
+from scanner.breach_leak import HIBP_ATTRIBUTION, collect_breach_leak
 from scanner.caa_check import apply_crtsh_wildcard_context, collect_caa
 from scanner.cve_lookup import lookup_cves_for_tech_stack
 from scanner.db import save_scan
@@ -29,6 +30,7 @@ from scanner.dns_recon import collect_dns_recon
 from scanner.email_auth import collect_email_auth
 from scanner.hsts_preload import collect_hsts_preload, format_preload_status_label
 from scanner.http_tls import inspect_http_and_tls
+from scanner.origin_discovery import UNVERIFIED_CANDIDATE_CAVEAT, collect_origin_discovery
 from scanner.passive_checks import run_passive_checks
 from scanner.port_check import check_common_ports
 from scanner.scorer import score_posture
@@ -71,6 +73,8 @@ def run_scan(
     skip_email_auth: bool = False,
     skip_caa: bool = False,
     skip_hsts_preload: bool = False,
+    skip_breach_check: bool = False,
+    origin_discovery: bool = False,
     skip_advisor: bool = False,
     advisor_minimal: bool = False,
 ) -> dict[str, Any]:
@@ -95,7 +99,7 @@ def run_scan(
     is_ip = target_info["is_ip"]
     _block_private_targets(hostname, is_ip, allow_private)
 
-    with ThreadPoolExecutor(max_workers=min(6, MAX_WORKERS)) as pool:
+    with ThreadPoolExecutor(max_workers=min(7, MAX_WORKERS)) as pool:
         dns_future = pool.submit(collect_dns_recon, hostname, domain, is_ip, dns_lifetime, crt_timeout)
         whois_future = pool.submit(collect_whois, domain, is_ip, whois_timeout)
         http_future = pool.submit(inspect_http_and_tls, target_info, http_timeout)
@@ -114,6 +118,15 @@ def run_scan(
             dns_lifetime,
             skip_caa,
         )
+        breach_future = pool.submit(
+            collect_breach_leak,
+            hostname,
+            is_ip,
+            http_timeout,
+            skip_breach_check,
+            db_path,
+            save_to_db or (db_path is not None),
+        )
 
         dns_result = dns_future.result()
         whois_result = whois_future.result()
@@ -121,6 +134,7 @@ def run_scan(
         port_result = port_future.result()
         email_auth_result = email_auth_future.result()
         caa_result = caa_future.result()
+        breach_leak_result = breach_future.result()
 
     caa_result = apply_crtsh_wildcard_context(caa_result, dns_result)
 
@@ -163,6 +177,40 @@ def run_scan(
         skip_hsts_preload=skip_hsts_preload,
     )
 
+    if origin_discovery:
+        origin_discovery_result = collect_origin_discovery(
+            hostname=hostname,
+            apex_domain=domain,
+            is_ip=is_ip,
+            tech_stack=tech_stack,
+            dns_result=dns_result,
+            email_auth_result=email_auth_result,
+            origin_discovery=True,
+            timeout=http_timeout,
+            dns_timeout=min(DNS_QUERY_TIMEOUT, dns_lifetime),
+            dns_lifetime=dns_lifetime,
+            db_path=db_path,
+            use_cache=save_to_db or (db_path is not None),
+        )
+    else:
+        origin_discovery_result = {
+            "origin_discovery_status": "not_run",
+            "domain": hostname,
+            "apex_domain": domain,
+            "cdn_provider": None,
+            "dropped_private_count": 0,
+            "sources": {
+                "unproxied_dns": {"status": "not_run"},
+                "mail_infra": {"status": "not_run"},
+                "cdn_ranges": {"status": "not_run", "provider": None},
+                "historical_dns": {"status": "not_run"},
+            },
+            "candidates": [],
+            "caveat": UNVERIFIED_CANDIDATE_CAVEAT,
+            "notes": [],
+            "errors": [],
+        }
+
     # Discard large HTML snippet before scoring/storage while keeping all parsed signals
     http_tls_clean = {k: v for k, v in http_tls_result.items() if k != "html_snippet"}
 
@@ -179,6 +227,8 @@ def run_scan(
             "email_auth": email_auth_result,
             "caa_results": caa_result,
             "hsts_preload": hsts_preload_result,
+            "breach_leak": breach_leak_result,
+            "origin_discovery": origin_discovery_result,
         }
     )
 
@@ -200,6 +250,10 @@ def run_scan(
     errors.extend(caa_result.get("errors") or [])
     errors.extend(hsts_preload_result.get("notes") or [])
     errors.extend(hsts_preload_result.get("errors") or [])
+    errors.extend(breach_leak_result.get("notes") or [])
+    errors.extend(breach_leak_result.get("errors") or [])
+    errors.extend(origin_discovery_result.get("notes") or [])
+    errors.extend(origin_discovery_result.get("errors") or [])
     errors.extend(port_result.get("errors") or [])
     errors = list(dict.fromkeys(errors))
 
@@ -225,6 +279,10 @@ def run_scan(
         "caa_results": caa_result,
         "hsts_preload_status": hsts_preload_result.get("hsts_preload_status", "ok"),
         "hsts_preload": hsts_preload_result,
+        "breach_leak_status": breach_leak_result.get("breach_leak_status", "ok"),
+        "breach_leak": breach_leak_result,
+        "origin_discovery_status": origin_discovery_result.get("origin_discovery_status", "not_run"),
+        "origin_discovery": origin_discovery_result,
         "http_tls": http_tls_clean,
         "open_ports": port_result.get("open_ports") or [],
         "passive_checks": passive_checks,
@@ -300,6 +358,8 @@ def render_markdown_report(scan_result: dict[str, Any]) -> str:
         f"- Email Auth Status: {scan_result.get('email_auth_status') or 'unknown'}",
         f"- CAA Check Status: {scan_result.get('caa_status') or 'unknown'}",
         f"- HSTS Preload Status: {scan_result.get('hsts_preload_status') or 'unknown'}",
+        f"- Breach & Leak Check Status: {scan_result.get('breach_leak_status') or 'unknown'}",
+        f"- Origin Exposure Status: {scan_result.get('origin_discovery_status') or 'not_run'}",
         f"- AI Advisor Status: {scan_result.get('advisor_status') or 'skipped_no_key'}",
         "",
         "## Findings & Remediation",
@@ -444,6 +504,77 @@ def render_markdown_report(scan_result: dict[str, Any]) -> str:
             lines.append("- Passing check: no CAA findings.")
 
     advisor_results = scan_result.get("advisor_results") or {}
+    breach_leak = scan_result.get("breach_leak") or {}
+    if breach_leak:
+        hibp_cat = breach_leak.get("hibp_catalogue") or {}
+        hibp_dom = breach_leak.get("hibp_domain") or {}
+        gh_code = breach_leak.get("github_code") or {}
+        cat_breaches = hibp_cat.get("breaches") or []
+        dom_breach_names = hibp_dom.get("breach_names") or []
+        gh_candidates = gh_code.get("candidates") or []
+        lines.extend(
+            [
+                "",
+                "## Breach & Leak Exposure",
+                f"- HIBP Breach Catalogue: {hibp_cat.get('status') or 'unknown'}",
+                f"- HIBP Domain Search: {hibp_dom.get('status') or 'unknown'}",
+                f"- GitHub Code Search: {gh_code.get('status') or 'unknown'}",
+            ]
+        )
+        if cat_breaches:
+            lines.append("- Domain Breaches (HIBP Catalogue):")
+            for entry in cat_breaches:
+                dclasses = ", ".join(entry.get("DataClasses") or []) or "unspecified"
+                lines.append(
+                    f"  - {entry.get('Name')} ({entry.get('BreachDate')}; "
+                    f"PwnCount={entry.get('PwnCount', 0)}; DataClasses={dclasses})"
+                )
+        else:
+            lines.append("- Domain Breaches (HIBP Catalogue): None recorded")
+        lines.append(
+            f"- Domain Search Affected Aliases: {int(hibp_dom.get('alias_count') or 0)}"
+            + (f" (breaches: {', '.join(dom_breach_names)})" if dom_breach_names else "")
+        )
+        if gh_candidates:
+            lines.append(f"- GitHub Code Search Hits ({int(gh_code.get('total_hits') or len(gh_candidates))}):")
+            for cand in gh_candidates[:10]:
+                lines.append(f"  - {cand.get('repository')}/{cand.get('path')} ({cand.get('html_url')})")
+        else:
+            lines.append("- GitHub Code Search Hits: None recorded")
+        lines.append(f"- Attribution: {breach_leak.get('attribution') or HIBP_ATTRIBUTION}")
+
+    origin_disc = scan_result.get("origin_discovery") or {}
+    origin_status = scan_result.get("origin_discovery_status") or origin_disc.get("origin_discovery_status") or "not_run"
+    lines.extend(["", "## Origin Exposure"])
+    if origin_status == "not_run":
+        lines.append("- Status: not run (opt-in)")
+    else:
+        sources = origin_disc.get("sources") or {}
+        lines.extend(
+            [
+                f"- Status: {origin_status}",
+                f"- Unproxied DNS: {(sources.get('unproxied_dns') or {}).get('status') or 'unknown'}",
+                f"- Mail Infrastructure: {(sources.get('mail_infra') or {}).get('status') or 'unknown'}",
+                f"- CDN Range Filter: {(sources.get('cdn_ranges') or {}).get('status') or 'unknown'}",
+                f"- Historical DNS: {(sources.get('historical_dns') or {}).get('status') or 'unknown'}",
+                f"- Caveat: {origin_disc.get('caveat') or UNVERIFIED_CANDIDATE_CAVEAT}",
+            ]
+        )
+        origin_cands = origin_disc.get("candidates") or []
+        if origin_cands:
+            lines.append("- Unverified Candidate IPs:")
+            for cand in origin_cands:
+                srcs = ", ".join(cand.get("sources") or []) or "unknown"
+                hosts = ", ".join(cand.get("hostnames") or []) or "—"
+                ptr = cand.get("ptr") or "none"
+                seen = f"first_seen={cand.get('first_seen') or 'N/A'}, last_seen={cand.get('last_seen') or 'N/A'}"
+                lines.append(
+                    f"  - `{cand.get('ip')}` ({cand.get('confidence')}; sources={srcs}; "
+                    f"hostnames={hosts}; {seen}; PTR={ptr})"
+                )
+        else:
+            lines.append("- Unverified Candidate IPs: None identified")
+
     advisor_suggestions = advisor_results.get("suggestions") or []
     if advisor_suggestions:
         lines.extend(["", "## Suggested Next Steps (AI Advisor — Advisory Only)"])

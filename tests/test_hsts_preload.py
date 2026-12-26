@@ -204,6 +204,7 @@ def test_list_api_timeout_sets_unavailable_and_completes_without_exception(tmp_p
         patch("scanner.runner.check_subdomain_takeovers", return_value={"takeover_check_status": "skipped_no_subdomains", "checked_count": 0, "candidates": [], "notes": [], "errors": []}),
         patch("scanner.runner.collect_email_auth", return_value={"email_auth_status": "skipped", "does_not_send_mail": False, "spf": {"status": "skipped"}, "dmarc": {"status": "skipped"}, "dkim": {"status": "skipped", "selectors_found": []}, "notes": [], "errors": []}),
         patch("scanner.runner.collect_caa", return_value={"caa_status": "skipped", "notes": [], "errors": []}),
+        patch("scanner.runner.collect_breach_leak", return_value={"breach_leak_status": "skipped", "notes": [], "errors": []}),
         patch("scanner.hsts_preload.requests.get", side_effect=requests.Timeout("list API down")),
     ):
         scan_res = run_scan("example.com", authorized=True, save_to_db=False)
@@ -273,6 +274,7 @@ def test_skip_hsts_preload_flag_in_cli_api_and_runner_makes_no_outbound_request(
         patch("scanner.runner.check_subdomain_takeovers", return_value={"takeover_check_status": "skipped_no_subdomains", "checked_count": 0, "candidates": [], "notes": [], "errors": []}),
         patch("scanner.runner.collect_email_auth", return_value={"email_auth_status": "skipped", "does_not_send_mail": False, "spf": {"status": "skipped"}, "dmarc": {"status": "skipped"}, "dkim": {"status": "skipped", "selectors_found": []}, "notes": [], "errors": []}),
         patch("scanner.runner.collect_caa", return_value={"caa_status": "skipped", "notes": [], "errors": []}),
+        patch("scanner.runner.collect_breach_leak", return_value={"breach_leak_status": "skipped", "notes": [], "errors": []}),
         patch("scanner.hsts_preload.requests.get") as mock_get,
     ):
         skipped_res = run_scan("example.com", authorized=True, save_to_db=False, skip_hsts_preload=True)

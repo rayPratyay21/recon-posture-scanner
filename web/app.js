@@ -33,6 +33,8 @@
   const skipEmailAuthCheck = document.getElementById("skipEmailAuthCheck");
   const skipCaaCheck = document.getElementById("skipCaaCheck");
   const skipHstsPreloadCheck = document.getElementById("skipHstsPreloadCheck");
+  const skipBreachCheck = document.getElementById("skipBreachCheck");
+  const originDiscoveryCheck = document.getElementById("originDiscoveryCheck");
   const skipAdvisorCheck = document.getElementById("skipAdvisorCheck");
   const advisorMinimalCheck = document.getElementById("advisorMinimalCheck");
   const runScanBtn = document.getElementById("runScanBtn");
@@ -58,6 +60,13 @@
   const caaStatusBadge = document.getElementById("caaStatusBadge");
   const caaCaveat = document.getElementById("caaCaveat");
   const caaResultsBody = document.getElementById("caaResultsBody");
+  const breachLeakStatusBadge = document.getElementById("breachLeakStatusBadge");
+  const breachLeakCaveat = document.getElementById("breachLeakCaveat");
+  const breachLeakResultsBody = document.getElementById("breachLeakResultsBody");
+  const breachLeakAttribution = document.getElementById("breachLeakAttribution");
+  const originDiscoveryStatusBadge = document.getElementById("originDiscoveryStatusBadge");
+  const originDiscoveryCaveat = document.getElementById("originDiscoveryCaveat");
+  const originDiscoveryResultsBody = document.getElementById("originDiscoveryResultsBody");
   const hstsPreloadValue = document.getElementById("hstsPreloadValue");
   const advisorPanel = document.getElementById("advisorPanel");
   const advisorStatusBadge = document.getElementById("advisorStatusBadge");
@@ -72,6 +81,10 @@
     takeover_check: {
       label: "Re-run Scan with Takeover Check",
       payload: { skip_takeover_check: false },
+    },
+    breach_leak: {
+      label: "Re-run Scan with Breach/Leak Check",
+      payload: { skip_breach_check: false },
     },
     dns_recon: {
       label: "Re-run Scan (Retry DNS & crt.sh)",
@@ -1651,6 +1664,445 @@
     appendPlainMessagesList(caaResultsBody, errors, "panel-errors-list");
   }
 
+  function buildSafeGithubUrl(rawUrl) {
+    const clean = String(rawUrl ?? "").trim();
+    if (!clean || !clean.startsWith("https://github.com/")) {
+      return null;
+    }
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol !== "https:" || parsed.hostname !== "github.com") {
+        return null;
+      }
+      return parsed.href;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function formatBreachStatusMeta(rawStatus) {
+    const norm = String(rawStatus || "unknown").trim().toLowerCase();
+    if (norm === "ok") return { label: "ok", badgeClass: "badge-ok" };
+    if (norm === "skipped_no_key") return { label: "skipped (no key)", badgeClass: "badge-info" };
+    if (norm === "skipped_no_token") return { label: "skipped (no token)", badgeClass: "badge-info" };
+    if (norm === "not_verified") return { label: "not verified", badgeClass: "badge-medium" };
+    if (norm === "rate_limited") return { label: "rate limited", badgeClass: "badge-medium" };
+    if (norm === "unavailable") return { label: "unavailable", badgeClass: "badge-medium" };
+    if (norm === "skipped_ip") return { label: "skipped (IP literal)", badgeClass: "badge-info" };
+    if (norm === "skipped") return { label: "skipped", badgeClass: "badge-info" };
+    if (norm === "partial") return { label: "partial", badgeClass: "badge-medium" };
+    return { label: norm || "unknown", badgeClass: "badge-info" };
+  }
+
+  function createBreachSubsection(titleText, rawStatus) {
+    const box = document.createElement("div");
+    box.className = "breach-subsection";
+
+    const head = document.createElement("div");
+    head.className = "breach-subhead";
+
+    const h4 = document.createElement("h4");
+    h4.textContent = titleText;
+    head.appendChild(h4);
+
+    const statusMeta = formatBreachStatusMeta(rawStatus);
+    const badge = document.createElement("span");
+    badge.className = `badge ${statusMeta.badgeClass}`;
+    badge.textContent = statusMeta.label;
+    head.appendChild(badge);
+
+    box.appendChild(head);
+    return box;
+  }
+
+  function renderBreachLeakPanel(scan) {
+    if (!breachLeakResultsBody || !breachLeakStatusBadge) return;
+
+    const breach = (scan && (scan.breach_leak || scan.breach_leak_results)) || {};
+    const rawOverall = (scan && scan.breach_leak_status) || breach.breach_leak_status || "unknown";
+    const overallMeta = formatBreachStatusMeta(rawOverall);
+
+    breachLeakStatusBadge.className = `badge ${overallMeta.badgeClass}`;
+    breachLeakStatusBadge.textContent = overallMeta.label;
+
+    breachLeakResultsBody.replaceChildren();
+
+    breachLeakCaveat.textContent =
+      "Possible exposure only — third-party breach and code-search results are heuristics and must be verified by a human.";
+    breachLeakCaveat.classList.remove("hidden");
+
+    breachLeakAttribution.textContent = String(
+      breach.attribution || "Source: Have I Been Pwned (CC BY 4.0)"
+    );
+    breachLeakAttribution.classList.remove("hidden");
+
+    const grid = document.createElement("div");
+    grid.className = "breach-sections-grid";
+
+    // A. HIBP Breach Catalogue
+    const hibpCat = breach.hibp_catalogue || {};
+    const catStatus = String(hibpCat.status || (rawOverall === "skipped" || rawOverall === "skipped_ip" ? rawOverall : "unknown")).trim().toLowerCase();
+    const secA = createBreachSubsection("A. HIBP Breach Catalogue", catStatus);
+    const breaches = Array.isArray(hibpCat.breaches) ? hibpCat.breaches : [];
+    if (catStatus === "ok" && breaches.length > 0) {
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      const table = document.createElement("table");
+      table.className = "data-table";
+      const thead = document.createElement("thead");
+      const hr = document.createElement("tr");
+      for (const col of ["Breach", "Date", "PwnCount", "Data Classes", "Verified"]) {
+        const th = document.createElement("th");
+        th.textContent = col;
+        hr.appendChild(th);
+      }
+      thead.appendChild(hr);
+      table.appendChild(thead);
+
+      const tbody = document.createElement("tbody");
+      for (const item of breaches) {
+        if (!item || typeof item !== "object") continue;
+        const tr = document.createElement("tr");
+
+        const nameTd = document.createElement("td");
+        nameTd.textContent = String(item.Name || "Unknown");
+        tr.appendChild(nameTd);
+
+        const dateTd = document.createElement("td");
+        dateTd.className = "mono";
+        dateTd.textContent = String(item.BreachDate || "—");
+        tr.appendChild(dateTd);
+
+        const pwnTd = document.createElement("td");
+        pwnTd.className = "mono";
+        pwnTd.textContent = String(item.PwnCount ?? 0);
+        tr.appendChild(pwnTd);
+
+        const dcTd = document.createElement("td");
+        const dclasses = Array.isArray(item.DataClasses) ? item.DataClasses : [];
+        dcTd.textContent = dclasses.length ? dclasses.map((d) => String(d ?? "")).join(", ") : "—";
+        tr.appendChild(dcTd);
+
+        const verTd = document.createElement("td");
+        verTd.textContent = item.IsVerified ? "Yes" : "No";
+        tr.appendChild(verTd);
+
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      secA.appendChild(wrap);
+    } else {
+      const p = document.createElement("p");
+      p.className = "empty-hint";
+      if (catStatus === "ok") {
+        p.textContent = "No domain breaches listed in the HIBP breach catalogue.";
+      } else if (catStatus === "rate_limited") {
+        p.textContent = "Rate limited by HIBP breach catalogue (HTTP 429).";
+      } else if (catStatus === "unavailable") {
+        p.textContent = "HIBP breach catalogue unavailable.";
+      } else if (catStatus === "skipped_ip") {
+        p.textContent = "Skipped: target is an IP literal.";
+      } else {
+        p.textContent = "Skipped: HIBP breach catalogue check was not run.";
+      }
+      secA.appendChild(p);
+    }
+    grid.appendChild(secA);
+
+    // B. HIBP Domain Search
+    const hibpDom = breach.hibp_domain || {};
+    const domStatus = String(hibpDom.status || (rawOverall === "skipped" || rawOverall === "skipped_ip" ? rawOverall : "unknown")).trim().toLowerCase();
+    const secB = createBreachSubsection("B. HIBP Domain Search", domStatus);
+    const aliasCount = Number(hibpDom.alias_count || 0);
+    const domBreaches = Array.isArray(hibpDom.breach_names) ? hibpDom.breach_names : [];
+    const domP = document.createElement("p");
+    domP.className = "empty-hint";
+    if (domStatus === "ok") {
+      if (aliasCount > 0) {
+        const breachListText = domBreaches.length ? ` across: ${domBreaches.map((b) => String(b ?? "")).join(", ")}` : "";
+        domP.textContent = `Possible exposure: ${aliasCount} affected alias(es)${breachListText}. (Email aliases are never stored or shown.)`;
+      } else {
+        domP.textContent = "No affected domain aliases found in HIBP domain search.";
+      }
+    } else if (domStatus === "skipped_no_key") {
+      domP.textContent = "Skipped (no key): HIBP_API_KEY is not configured.";
+    } else if (domStatus === "not_verified") {
+      domP.textContent = "Not verified: domain is not verified for this HIBP API key (HTTP 403).";
+    } else if (domStatus === "rate_limited") {
+      domP.textContent = "Rate limited by HIBP domain search (HTTP 429).";
+    } else if (domStatus === "unavailable") {
+      domP.textContent = "HIBP domain search unavailable.";
+    } else if (domStatus === "skipped_ip") {
+      domP.textContent = "Skipped: target is an IP literal.";
+    } else {
+      domP.textContent = "Skipped: HIBP domain search was not run.";
+    }
+    secB.appendChild(domP);
+    grid.appendChild(secB);
+
+    // C. GitHub Code Search
+    const ghCode = breach.github_code || {};
+    const ghStatus = String(ghCode.status || (rawOverall === "skipped" || rawOverall === "skipped_ip" ? rawOverall : "unknown")).trim().toLowerCase();
+    const secC = createBreachSubsection("C. GitHub Code Search", ghStatus);
+    const candidates = Array.isArray(ghCode.candidates) ? ghCode.candidates : [];
+    if (candidates.length > 0) {
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      const table = document.createElement("table");
+      table.className = "data-table";
+      const thead = document.createElement("thead");
+      const hr = document.createElement("tr");
+      for (const col of ["Repository", "Path", "Link"]) {
+        const th = document.createElement("th");
+        th.textContent = col;
+        hr.appendChild(th);
+      }
+      thead.appendChild(hr);
+      table.appendChild(thead);
+
+      const tbody = document.createElement("tbody");
+      for (const cand of candidates) {
+        if (!cand || typeof cand !== "object") continue;
+        const tr = document.createElement("tr");
+
+        const repoTd = document.createElement("td");
+        repoTd.className = "mono";
+        repoTd.textContent = String(cand.repository || "—");
+        tr.appendChild(repoTd);
+
+        const pathTd = document.createElement("td");
+        pathTd.className = "mono";
+        pathTd.textContent = String(cand.path || "—");
+        tr.appendChild(pathTd);
+
+        const linkTd = document.createElement("td");
+        linkTd.className = "mono";
+        const safeUrl = buildSafeGithubUrl(cand.html_url);
+        if (safeUrl) {
+          const a = document.createElement("a");
+          a.href = safeUrl;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.className = "nvd-link";
+          a.textContent = safeUrl;
+          linkTd.appendChild(a);
+        } else {
+          const span = document.createElement("span");
+          span.textContent = String(cand.html_url || "—");
+          linkTd.appendChild(span);
+        }
+        tr.appendChild(linkTd);
+
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      secC.appendChild(wrap);
+    } else {
+      const ghP = document.createElement("p");
+      ghP.className = "empty-hint";
+      if (ghStatus === "ok") {
+        ghP.textContent = "No matching credential keyword hits found in public GitHub code search.";
+      } else if (ghStatus === "skipped_no_token") {
+        ghP.textContent = "Skipped (no token): GITHUB_TOKEN is not configured.";
+      } else if (ghStatus === "rate_limited") {
+        ghP.textContent = "Rate limited by GitHub code search (HTTP 403/429).";
+      } else if (ghStatus === "unavailable") {
+        ghP.textContent = "GitHub code search unavailable.";
+      } else if (ghStatus === "skipped_ip") {
+        ghP.textContent = "Skipped: target is an IP literal.";
+      } else {
+        ghP.textContent = "Skipped: GitHub code search was not run.";
+      }
+      secC.appendChild(ghP);
+    }
+    grid.appendChild(secC);
+
+    breachLeakResultsBody.appendChild(grid);
+
+    const notes = Array.isArray(breach.notes) ? breach.notes : [];
+    const errors = Array.isArray(breach.errors) ? breach.errors : [];
+    appendPlainMessagesList(breachLeakResultsBody, notes);
+    appendPlainMessagesList(breachLeakResultsBody, errors, "panel-errors-list");
+  }
+
+  function formatOriginStatusMeta(rawStatus) {
+    const norm = String(rawStatus || "not_run").trim().toLowerCase();
+    if (norm === "ok") return { label: "ok", badgeClass: "badge-ok" };
+    if (norm === "partial") return { label: "partial", badgeClass: "badge-medium" };
+    if (norm === "not_run") return { label: "not run (opt-in)", badgeClass: "badge-info" };
+    if (norm === "not_applicable") return { label: "not applicable", badgeClass: "badge-info" };
+    if (norm === "skipped_ip") return { label: "skipped (IP literal)", badgeClass: "badge-info" };
+    if (norm === "skipped_no_key") return { label: "skipped (no key)", badgeClass: "badge-info" };
+    if (norm === "cdn_ranges_unavailable") return { label: "cdn ranges unavailable", badgeClass: "badge-medium" };
+    if (norm === "fallback_snapshot") return { label: "snapshot fallback", badgeClass: "badge-medium" };
+    if (norm === "rate_limited") return { label: "rate limited", badgeClass: "badge-medium" };
+    if (norm === "unavailable") return { label: "unavailable", badgeClass: "badge-medium" };
+    return { label: norm || "unknown", badgeClass: "badge-info" };
+  }
+
+  function renderOriginDiscoveryPanel(scan) {
+    if (!originDiscoveryResultsBody || !originDiscoveryStatusBadge) return;
+
+    const origin = (scan && scan.origin_discovery) || {};
+    const rawOverall = (scan && scan.origin_discovery_status) || origin.origin_discovery_status || "not_run";
+    const statusNorm = String(rawOverall).trim().toLowerCase();
+    const overallMeta = formatOriginStatusMeta(rawOverall);
+
+    originDiscoveryStatusBadge.className = `badge ${overallMeta.badgeClass}`;
+    originDiscoveryStatusBadge.textContent = overallMeta.label;
+
+    originDiscoveryCaveat.classList.add("hidden");
+    originDiscoveryCaveat.textContent = "";
+    originDiscoveryResultsBody.replaceChildren();
+
+    if (statusNorm === "not_run") {
+      const msg = document.createElement("p");
+      msg.className = "empty-hint";
+      msg.textContent =
+        "Not run (opt-in). Enable 'Origin exposure discovery (opt-in, passive)' to check unproxied DNS, mail infrastructure, and historical DNS clues.";
+      originDiscoveryResultsBody.appendChild(msg);
+      return;
+    }
+
+    if (statusNorm === "not_applicable" || statusNorm === "skipped_ip") {
+      const msg = document.createElement("p");
+      msg.className = "empty-hint";
+      msg.textContent = statusNorm === "skipped_ip"
+        ? "Skipped: target is an IP literal."
+        : "Not applicable: no CDN or WAF was detected on this target.";
+      originDiscoveryResultsBody.appendChild(msg);
+      appendPlainMessagesList(originDiscoveryResultsBody, Array.isArray(origin.notes) ? origin.notes : []);
+      return;
+    }
+
+    const sources = origin.sources || {};
+    const sourcesBar = document.createElement("div");
+    sourcesBar.className = "origin-sources-bar";
+    const sourceDefs = [
+      ["unproxied_dns", "A. Unproxied Names"],
+      ["mail_infra", "B. Mail Infra"],
+      ["cdn_ranges", "C. CDN Ranges"],
+      ["historical_dns", "D. Historical DNS"],
+    ];
+    for (const [key, label] of sourceDefs) {
+      const srcObj = (sources && sources[key]) || {};
+      const meta = formatOriginStatusMeta(srcObj.status || "unknown");
+      const pill = document.createElement("div");
+      pill.className = "origin-source-pill";
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = label;
+      const badge = document.createElement("span");
+      badge.className = `badge ${meta.badgeClass}`;
+      badge.textContent = meta.label;
+      pill.appendChild(nameSpan);
+      pill.appendChild(badge);
+      sourcesBar.appendChild(pill);
+    }
+    originDiscoveryResultsBody.appendChild(sourcesBar);
+
+    if (statusNorm === "cdn_ranges_unavailable") {
+      const msg = document.createElement("p");
+      msg.className = "empty-hint";
+      const provider = origin.cdn_provider ? String(origin.cdn_provider) : "Detected CDN";
+      msg.textContent =
+        `${provider} IP ranges are unavailable (only Cloudflare range filtering is supported); no origin exposure claims made.`;
+      originDiscoveryResultsBody.appendChild(msg);
+      appendPlainMessagesList(originDiscoveryResultsBody, Array.isArray(origin.notes) ? origin.notes : []);
+      return;
+    }
+
+    originDiscoveryCaveat.textContent =
+      "Unverified candidates — shared hosting and reused IPs can produce false matches. PostureGuard never connects to or probes candidate IPs.";
+    originDiscoveryCaveat.classList.remove("hidden");
+
+    const candidates = Array.isArray(origin.candidates) ? origin.candidates : [];
+    if (candidates.length > 0) {
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      const table = document.createElement("table");
+      table.className = "data-table";
+
+      const thead = document.createElement("thead");
+      const hr = document.createElement("tr");
+      for (const col of ["IP", "Confidence", "Sources", "Hostnames", "First / Last Seen", "PTR"]) {
+        const th = document.createElement("th");
+        th.textContent = col;
+        hr.appendChild(th);
+      }
+      thead.appendChild(hr);
+      table.appendChild(thead);
+
+      const tbody = document.createElement("tbody");
+      for (const cand of candidates) {
+        if (!cand || typeof cand !== "object") continue;
+        const tr = document.createElement("tr");
+
+        // Render IP strictly as plain text (no link, no scan button)
+        const ipTd = document.createElement("td");
+        ipTd.className = "mono";
+        ipTd.textContent = String(cand.ip || "—");
+        tr.appendChild(ipTd);
+
+        const confTd = document.createElement("td");
+        const confBadge = document.createElement("span");
+        const confStr = String(cand.confidence || "single_source").trim().toLowerCase();
+        confBadge.className = confStr === "corroborated" ? "badge badge-medium" : "badge badge-low";
+        confBadge.textContent = confStr;
+        confTd.appendChild(confBadge);
+        tr.appendChild(confTd);
+
+        const srcTd = document.createElement("td");
+        srcTd.className = "mono";
+        const srcList = Array.isArray(cand.sources) ? cand.sources : [];
+        srcTd.textContent = srcList.length ? srcList.map((s) => String(s ?? "")).join(", ") : "—";
+        tr.appendChild(srcTd);
+
+        const hostTd = document.createElement("td");
+        hostTd.className = "mono";
+        const hostList = Array.isArray(cand.hostnames) ? cand.hostnames : [];
+        hostTd.textContent = hostList.length ? hostList.map((h) => String(h ?? "")).join(", ") : "—";
+        tr.appendChild(hostTd);
+
+        const seenTd = document.createElement("td");
+        seenTd.className = "mono";
+        const firstSeen = cand.first_seen ? String(cand.first_seen) : null;
+        const lastSeen = cand.last_seen ? String(cand.last_seen) : null;
+        seenTd.textContent = (firstSeen || lastSeen)
+          ? `${firstSeen || "unknown"} -> ${lastSeen || "present"}`
+          : "—";
+        tr.appendChild(seenTd);
+
+        const ptrTd = document.createElement("td");
+        ptrTd.className = "mono";
+        ptrTd.textContent = cand.ptr ? String(cand.ptr) : "—";
+        tr.appendChild(ptrTd);
+
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      originDiscoveryResultsBody.appendChild(wrap);
+    } else {
+      const msg = document.createElement("p");
+      msg.className = "empty-hint";
+      msg.textContent = "No non-CDN origin IP candidates identified.";
+      originDiscoveryResultsBody.appendChild(msg);
+    }
+
+    const droppedPriv = Number(origin.dropped_private_count || 0);
+    if (droppedPriv > 0) {
+      const privNote = document.createElement("p");
+      privNote.className = "muted record-subnote";
+      privNote.textContent = `Dropped ${droppedPriv} private/reserved IP address(es) (not listed).`;
+      originDiscoveryResultsBody.appendChild(privNote);
+    }
+
+    appendPlainMessagesList(originDiscoveryResultsBody, Array.isArray(origin.notes) ? origin.notes : []);
+    appendPlainMessagesList(originDiscoveryResultsBody, Array.isArray(origin.errors) ? origin.errors : [], "panel-errors-list");
+  }
+
   function renderAdvisorPanel(scan) {
     const status = scan.advisor_status || (scan.advisor_results && scan.advisor_results.advisor_status) || "skipped_no_key";
     const advisor = scan.advisor_results || {};
@@ -1736,6 +2188,8 @@
     renderTakeoverPanel(scan);
     renderEmailAuthPanel(scan);
     renderCaaPanel(scan);
+    renderBreachLeakPanel(scan);
+    renderOriginDiscoveryPanel(scan);
     renderAdvisorPanel(scan);
     renderFindingsTable(scan);
     renderSubdomainsAndDns(scan);
@@ -2022,6 +2476,8 @@
           skip_email_auth: Boolean(skipEmailAuthCheck && skipEmailAuthCheck.checked),
           skip_caa: Boolean(skipCaaCheck && skipCaaCheck.checked),
           skip_hsts_preload: Boolean(skipHstsPreloadCheck && skipHstsPreloadCheck.checked),
+          skip_breach_check: Boolean(skipBreachCheck && skipBreachCheck.checked),
+          origin_discovery: Boolean(originDiscoveryCheck && originDiscoveryCheck.checked),
           skip_advisor: Boolean(skipAdvisorCheck && skipAdvisorCheck.checked),
           advisor_minimal: Boolean(advisorMinimalCheck && advisorMinimalCheck.checked),
           ...extraOptions,

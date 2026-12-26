@@ -6,9 +6,17 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from scanner.breach_leak import (
+    MAX_BREACH_LEAK_TOTAL_DEDUCTION,
+    evaluate_breach_leak_findings,
+)
 from scanner.caa_check import evaluate_caa_findings
 from scanner.email_auth import evaluate_email_auth_findings
 from scanner.hsts_preload import evaluate_hsts_preload_findings
+from scanner.origin_discovery import (
+    MAX_ORIGIN_DISCOVERY_TOTAL_DEDUCTION,
+    evaluate_origin_exposure_findings,
+)
 
 SENSITIVE_PORTS: dict[int, str] = {
     21: "FTP",
@@ -771,6 +779,100 @@ def _evaluate_hsts_preload(
         )
 
 
+def _evaluate_breach_leak(
+    result: dict[str, Any] | None,
+    findings: list[Finding],
+) -> None:
+    """Evaluate passive breach & leak exposure findings capped at -15 pts."""
+    if not result or not isinstance(result, dict):
+        return
+
+    raw_findings = evaluate_breach_leak_findings(result)
+    if not raw_findings:
+        return
+
+    ordered = sorted(
+        raw_findings,
+        key=lambda item: (
+            SEVERITY_ORDER.get(str(item.get("severity") or "Info"), 99),
+            -int(item.get("points_deducted") or 0),
+            str(item.get("rule_id") or ""),
+        ),
+    )
+
+    remaining_budget = MAX_BREACH_LEAK_TOTAL_DEDUCTION
+    for item in ordered:
+        base_points = max(0, int(item.get("points_deducted") or 0))
+        deducted = min(base_points, remaining_budget)
+        remaining_budget -= deducted
+
+        evidence = str(item.get("evidence") or "")
+        if base_points > 0 and deducted < base_points:
+            evidence += (
+                f" Deduction capped at -{deducted} pts (overall "
+                f"-{MAX_BREACH_LEAK_TOTAL_DEDUCTION} pt breach/leak module cap)."
+            )
+
+        findings.append(
+            Finding(
+                rule_id=str(item["rule_id"]),
+                category=str(item.get("category") or "Breach & Leak Exposure"),
+                severity=str(item.get("severity") or "Info"),
+                points_deducted=deducted,
+                title=str(item.get("title") or ""),
+                evidence=evidence,
+                remediation=str(item.get("remediation") or ""),
+            )
+        )
+
+
+def _evaluate_origin_exposure(
+    result: dict[str, Any] | None,
+    findings: list[Finding],
+) -> None:
+    """Evaluate passive origin-exposure discovery findings capped at -10 pts."""
+    if not result or not isinstance(result, dict):
+        return
+
+    raw_findings = evaluate_origin_exposure_findings(result)
+    if not raw_findings:
+        return
+
+    ordered = sorted(
+        raw_findings,
+        key=lambda item: (
+            SEVERITY_ORDER.get(str(item.get("severity") or "Info"), 99),
+            -int(item.get("points_deducted") or 0),
+            str(item.get("rule_id") or ""),
+        ),
+    )
+
+    remaining_budget = MAX_ORIGIN_DISCOVERY_TOTAL_DEDUCTION
+    for item in ordered:
+        base_points = max(0, int(item.get("points_deducted") or 0))
+        deducted = min(base_points, remaining_budget)
+        remaining_budget -= deducted
+
+        evidence = str(item.get("evidence") or "")
+        if base_points > 0 and deducted < base_points:
+            evidence += (
+                f" Deduction capped at -{deducted} pts (overall "
+                f"-{MAX_ORIGIN_DISCOVERY_TOTAL_DEDUCTION} pt origin exposure module cap)."
+            )
+
+        findings.append(
+            Finding(
+                rule_id=str(item["rule_id"]),
+                category=str(item.get("category") or "Origin Exposure"),
+                severity=str(item.get("severity") or "Info"),
+                points_deducted=deducted,
+                title=str(item.get("title") or ""),
+                evidence=evidence,
+                remediation=str(item.get("remediation") or ""),
+            )
+        )
+
+
 def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     """Evaluate collected scan artifacts and return deterministic score, grade, and findings."""
     findings: list[Finding] = []
@@ -785,6 +887,8 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     email_auth = scan_data.get("email_auth") or {}
     caa_results = scan_data.get("caa_results") or scan_data.get("caa") or {}
     hsts_preload = scan_data.get("hsts_preload") or scan_data.get("hsts_preload_results") or {}
+    breach_leak = scan_data.get("breach_leak") or scan_data.get("breach_leak_results") or {}
+    origin_discovery = scan_data.get("origin_discovery") or scan_data.get("origin_discovery_results") or {}
     dns_data = scan_data.get("dns")
 
     cdn_waf_detected = any(t.get("category") == "CDN/WAF" for t in tech_stack)
@@ -812,6 +916,8 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     _evaluate_email_auth(email_auth, findings)
     _evaluate_caa(caa_results, findings, dns_data=dns_data)
     _evaluate_hsts_preload(hsts_preload, findings)
+    _evaluate_breach_leak(breach_leak, findings)
+    _evaluate_origin_exposure(origin_discovery, findings)
 
     findings.sort(key=lambda f: (SEVERITY_ORDER.get(f.severity, 99), -f.points_deducted, f.rule_id))
 

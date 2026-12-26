@@ -20,10 +20,12 @@ reports/
 *.json
 !package.json
 !tests/fixtures/*.json
+!scanner/data/*.json
 
 # Environment & Secrets
 .env
 .env.*
+!.env.example
 
 # OS & Editor Artifacts
 .DS_Store

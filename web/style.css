@@ -548,22 +548,78 @@ input[type="text"]:focus,
 .cve-panel,
 .takeover-panel,
 .email-auth-panel,
-.caa-panel {
+.caa-panel,
+.breach-leak-panel,
+.origin-discovery-panel {
   margin-top: 16px;
 }
 
 .cve-panel .panel-toolbar,
 .takeover-panel .panel-toolbar,
 .email-auth-panel .panel-toolbar,
-.caa-panel .panel-toolbar {
+.caa-panel .panel-toolbar,
+.breach-leak-panel .panel-toolbar,
+.origin-discovery-panel .panel-toolbar {
   margin-bottom: 6px;
 }
 
 .cve-panel .panel-toolbar h3,
 .takeover-panel .panel-toolbar h3,
 .email-auth-panel .panel-toolbar h3,
-.caa-panel .panel-toolbar h3 {
+.caa-panel .panel-toolbar h3,
+.breach-leak-panel .panel-toolbar h3,
+.origin-discovery-panel .panel-toolbar h3 {
   margin: 0;
+}
+
+.origin-sources-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.origin-source-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 0.82rem;
+}
+
+.breach-sections-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.breach-subsection {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.breach-subhead {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.breach-subhead h4 {
+  margin: 0;
+  font-size: 0.92rem;
+}
+
+.panel-attribution {
+  margin: 10px 0 0;
+  font-size: 0.8rem;
 }
 
 .panel-badges {

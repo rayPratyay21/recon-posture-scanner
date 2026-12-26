@@ -493,6 +493,7 @@ def test_cli_api_and_runner_skip_email_auth_integration(tmp_path, monkeypatch) -
         patch("scanner.runner.check_subdomain_takeovers", return_value={"takeover_check_status": "skipped_no_subdomains", "checked_count": 0, "candidates": [], "notes": [], "errors": []}),
         patch("scanner.runner.collect_caa", return_value={"caa_status": "skipped", "notes": [], "errors": []}),
         patch("scanner.runner.collect_hsts_preload", return_value={"hsts_preload_status": "skipped", "list_status": "unknown", "notes": [], "errors": []}),
+        patch("scanner.runner.collect_breach_leak", return_value={"breach_leak_status": "skipped", "notes": [], "errors": []}),
         patch("scanner.email_auth.create_public_resolver") as mock_email_res,
     ):
         skipped_res = run_scan("example.com", authorized=True, save_to_db=False, skip_email_auth=True)

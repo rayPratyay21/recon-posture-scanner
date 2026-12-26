@@ -40,7 +40,11 @@ CREATE TABLE IF NOT EXISTS scans (
     hsts_preload_status TEXT,
     hsts_preload_json TEXT,
     advisor_status TEXT,
-    advisor_results_json TEXT
+    advisor_results_json TEXT,
+    breach_leak_status TEXT,
+    breach_leak_json TEXT,
+    origin_discovery_status TEXT,
+    origin_discovery_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS whois_records (
@@ -114,6 +118,22 @@ CREATE TABLE IF NOT EXISTS cve_cache (
     fetched_at TEXT NOT NULL,
     PRIMARY KEY (vendor, product, version)
 );
+
+CREATE TABLE IF NOT EXISTS breach_cache (
+    apex_domain TEXT NOT NULL,
+    source TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (apex_domain, source)
+);
+
+CREATE TABLE IF NOT EXISTS origin_cache (
+    apex_domain TEXT NOT NULL,
+    source TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (apex_domain, source)
+);
 """
 
 
@@ -141,6 +161,10 @@ _SCANS_TABLE_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("hsts_preload_json", "TEXT"),
     ("advisor_status", "TEXT"),
     ("advisor_results_json", "TEXT"),
+    ("breach_leak_status", "TEXT"),
+    ("breach_leak_json", "TEXT"),
+    ("origin_discovery_status", "TEXT"),
+    ("origin_discovery_json", "TEXT"),
 )
 
 
@@ -187,8 +211,10 @@ def save_scan(scan_result: dict[str, Any], db_path: str | None = None) -> int:
                 email_auth_status, email_auth_json,
                 caa_status, caa_results_json,
                 hsts_preload_status, hsts_preload_json,
-                advisor_status, advisor_results_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                advisor_status, advisor_results_json,
+                breach_leak_status, breach_leak_json,
+                origin_discovery_status, origin_discovery_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 scan_result["target"],
@@ -217,6 +243,10 @@ def save_scan(scan_result: dict[str, Any], db_path: str | None = None) -> int:
                 json.dumps(scan_result.get("hsts_preload") or {}),
                 scan_result.get("advisor_status"),
                 json.dumps(scan_result.get("advisor_results") or {}),
+                scan_result.get("breach_leak_status"),
+                json.dumps(scan_result.get("breach_leak") or scan_result.get("breach_leak_results") or {}),
+                scan_result.get("origin_discovery_status"),
+                json.dumps(scan_result.get("origin_discovery") or {}),
             ),
         )
         scan_id = int(cur.lastrowid)
@@ -427,6 +457,10 @@ def get_scan(scan_id: int, db_path: str | None = None) -> dict[str, Any] | None:
         "hsts_preload": json.loads(scan_row["hsts_preload_json"]) if scan_row["hsts_preload_json"] else {},
         "advisor_status": scan_row["advisor_status"],
         "advisor_results": json.loads(scan_row["advisor_results_json"]) if scan_row["advisor_results_json"] else {},
+        "breach_leak_status": scan_row["breach_leak_status"],
+        "breach_leak": json.loads(scan_row["breach_leak_json"]) if scan_row["breach_leak_json"] else {},
+        "origin_discovery_status": scan_row["origin_discovery_status"],
+        "origin_discovery": json.loads(scan_row["origin_discovery_json"]) if scan_row["origin_discovery_json"] else {},
         "score": {
             "posture_score": scan_row["posture_score"],
             "exposure_risk_score": scan_row["exposure_risk_score"],
@@ -532,4 +566,114 @@ def set_cached_cves(
             VALUES (?, ?, ?, ?, ?)
             """,
             (vendor, product, version, payload, now_iso),
+        )
+
+
+def get_cached_breach_source(
+    apex_domain: str,
+    source: str,
+    ttl_hours: float,
+    db_path: str | None = None,
+) -> dict[str, Any] | None:
+    """Return cached breach/leak source payload for ``(apex_domain, source)`` within ``ttl_hours``."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT data_json, fetched_at
+            FROM breach_cache
+            WHERE apex_domain = ? AND source = ?
+            """,
+            (apex_domain, source),
+        ).fetchone()
+
+    if row is None:
+        return None
+
+    try:
+        fetched_dt = datetime.fromisoformat(str(row["fetched_at"]))
+        if fetched_dt.tzinfo is None:
+            fetched_dt = fetched_dt.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - fetched_dt > timedelta(hours=ttl_hours):
+            return None
+        parsed = json.loads(row["data_json"])
+        if isinstance(parsed, dict):
+            return parsed
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return None
+    return None
+
+
+def set_cached_breach_source(
+    apex_domain: str,
+    source: str,
+    data: dict[str, Any],
+    db_path: str | None = None,
+) -> None:
+    """Persist a breach/leak source payload for ``(apex_domain, source)`` with current UTC timestamp."""
+    init_db(db_path)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload = json.dumps(data)
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO breach_cache (apex_domain, source, data_json, fetched_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (apex_domain, source, payload, now_iso),
+        )
+
+
+def get_cached_origin_source(
+    apex_domain: str,
+    source: str,
+    ttl_hours: float,
+    db_path: str | None = None,
+) -> dict[str, Any] | None:
+    """Return cached origin discovery payload for ``(apex_domain, source)`` within ``ttl_hours``."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT data_json, fetched_at
+            FROM origin_cache
+            WHERE apex_domain = ? AND source = ?
+            """,
+            (apex_domain, source),
+        ).fetchone()
+
+    if row is None:
+        return None
+
+    try:
+        fetched_dt = datetime.fromisoformat(str(row["fetched_at"]))
+        if fetched_dt.tzinfo is None:
+            fetched_dt = fetched_dt.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - fetched_dt > timedelta(hours=ttl_hours):
+            return None
+        parsed = json.loads(row["data_json"])
+        if isinstance(parsed, dict):
+            return parsed
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return None
+    return None
+
+
+def set_cached_origin_source(
+    apex_domain: str,
+    source: str,
+    data: dict[str, Any],
+    db_path: str | None = None,
+) -> None:
+    """Persist an origin discovery payload for ``(apex_domain, source)`` with current UTC timestamp."""
+    init_db(db_path)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload = json.dumps(data)
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO origin_cache (apex_domain, source, data_json, fetched_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (apex_domain, source, payload, now_iso),
         )

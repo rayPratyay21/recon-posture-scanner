@@ -97,6 +97,14 @@
               <span>Skip HSTS preload check</span>
             </label>
             <label class="option-checkbox">
+              <input type="checkbox" id="skipBreachCheck" />
+              <span>Skip breach/leak check</span>
+            </label>
+            <label class="option-checkbox" title="Opt-in passive DNS &amp; third-party lookup only. Never connects to, probes, or scans discovered candidate IPs.">
+              <input type="checkbox" id="originDiscoveryCheck" />
+              <span>Origin exposure discovery (opt-in, passive)</span>
+            </label>
+            <label class="option-checkbox">
               <input type="checkbox" id="skipAdvisorCheck" />
               <span>Skip AI Advisor</span>
             </label>
@@ -257,6 +265,25 @@
           </div>
           <p id="caaCaveat" class="muted panel-caveat hidden"></p>
           <div id="caaResultsBody"></div>
+        </section>
+
+        <section id="breachLeakPanel" class="card breach-leak-panel">
+          <div class="panel-toolbar">
+            <h3>Breach &amp; Leak Exposure</h3>
+            <span id="breachLeakStatusBadge" class="badge badge-info">—</span>
+          </div>
+          <p id="breachLeakCaveat" class="muted panel-caveat hidden"></p>
+          <div id="breachLeakResultsBody"></div>
+          <p id="breachLeakAttribution" class="muted panel-attribution hidden"></p>
+        </section>
+
+        <section id="originDiscoveryPanel" class="card origin-discovery-panel">
+          <div class="panel-toolbar">
+            <h3>Origin Exposure</h3>
+            <span id="originDiscoveryStatusBadge" class="badge badge-info">—</span>
+          </div>
+          <p id="originDiscoveryCaveat" class="muted panel-caveat hidden"></p>
+          <div id="originDiscoveryResultsBody"></div>
         </section>
 
         <section id="advisorPanel" class="card advisor-panel hidden">
