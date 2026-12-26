@@ -116,6 +116,12 @@ def test_app_js_keeps_advisor_module_actions_and_never_uses_unescaped_innerhtml(
     assert "payload: { skip_takeover_check: false }" in js
 
     # Audit every innerHTML assignment in web/app.js.
+    assert "outerHTML" not in js
+    assert "insertAdjacentHTML" not in js
+    assert "document.write" not in js
+    assert "ASSISTANT_ACTION_LABELS" in js
+    assert "buildSafeNvdUrl" in js
+
     innerhtml_lines = [
         (idx + 1, line.strip())
         for idx, line in enumerate(js.splitlines())
@@ -815,6 +821,794 @@ function collectLinks(node, out = []) {
     )
     assert proc.returncode == 0, f"Node test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "ALL_JS_DASHBOARD_ASSERTIONS_PASSED" in proc.stdout
+
+
+def _run_app_js_node_test(test_body_js: str, expected_marker: str) -> None:
+    if shutil.which("node") is None:
+        pytest.skip("Node.js not installed")
+
+    app_js_path = (WEB_DIR / "app.js").as_posix()
+    index_html_path = (WEB_DIR / "index.html").as_posix()
+
+    prelude_js = r"""
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+
+const html = fs.readFileSync(process.env.INDEX_HTML_PATH, "utf8");
+const appJs = fs.readFileSync(process.env.APP_JS_PATH, "utf8");
+
+const ENTITY_MAP = {
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&#x27;": "'",
+  "&times;": "\u00d7",
+  "&mdash;": "\u2014",
+  "&amp;": "&",
+};
+
+function decodeHtmlEntities(str) {
+  return String(str).replace(/&(lt|gt|quot|#39|#x27|times|mdash|amp);/gi, (m) => ENTITY_MAP[m.toLowerCase()] ?? m);
+}
+
+function parseAttributes(attrText) {
+  const attrs = {};
+  const attrRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let m;
+  while ((m = attrRe.exec(attrText)) !== null) {
+    const key = m[1].toLowerCase();
+    const rawVal = m[2] ?? m[3] ?? m[4] ?? "";
+    attrs[key] = decodeHtmlEntities(rawVal);
+  }
+  return attrs;
+}
+
+function parseHtmlFragment(htmlText) {
+  const root = new FakeElement("root");
+  const stack = [root];
+  const VOID_TAGS = new Set(["IMG", "BR", "HR", "INPUT", "META", "LINK"]);
+  const tagRe = /<\/?([a-zA-Z][a-zA-Z0-9-]*)(\s[^<>]*)?\/?>/g;
+  let lastIndex = 0;
+  let match;
+  while ((match = tagRe.exec(htmlText)) !== null) {
+    if (match.index > lastIndex) {
+      const textChunk = decodeHtmlEntities(htmlText.slice(lastIndex, match.index));
+      if (textChunk) {
+        stack[stack.length - 1].childNodes.push({ isText: true, textContent: textChunk });
+      }
+    }
+    const full = match[0];
+    const tag = match[1].toUpperCase();
+    const attrPart = match[2] || "";
+    const isClosing = full.startsWith("</");
+    const isSelfClosing = full.endsWith("/>") || VOID_TAGS.has(tag);
+
+    if (isClosing) {
+      for (let i = stack.length - 1; i > 0; i--) {
+        if (stack[i].tagName === tag) {
+          stack.length = i;
+          break;
+        }
+      }
+    } else {
+      const el = new FakeElement(tag);
+      const attrs = parseAttributes(attrPart);
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === "class") el.className = v;
+        else if (k === "id") el.id = v;
+        el.setAttribute(k, v);
+      }
+      stack[stack.length - 1].appendChild(el);
+      if (!isSelfClosing) {
+        stack.push(el);
+      }
+    }
+    lastIndex = tagRe.lastIndex;
+  }
+  if (lastIndex < htmlText.length) {
+    const tail = decodeHtmlEntities(htmlText.slice(lastIndex));
+    if (tail) {
+      stack[stack.length - 1].childNodes.push({ isText: true, textContent: tail });
+    }
+  }
+  return root;
+}
+
+class FakeClassList {
+  constructor(el) { this.el = el; this.set = new Set(); }
+  add(...names) { names.forEach((n) => this.set.add(n)); }
+  remove(...names) { names.forEach((n) => this.set.delete(n)); }
+  toggle(name, force) {
+    if (force === undefined) {
+      if (this.set.has(name)) { this.set.delete(name); return false; }
+      this.set.add(name); return true;
+    }
+    if (force) this.set.add(name); else this.set.delete(name);
+    return Boolean(force);
+  }
+  contains(name) { return this.set.has(name); }
+}
+
+class FakeElement {
+  constructor(tagName = "div", id = "") {
+    this.tagName = tagName.toUpperCase();
+    this.id = id;
+    this.children = [];
+    this.childNodes = [];
+    this.attributes = {};
+    this.dataset = {};
+    this.style = {};
+    this.listeners = {};
+    this.classList = new FakeClassList(this);
+    this._textContent = "";
+    this._innerHTML = "";
+    this.value = "";
+    this.checked = false;
+    this.disabled = false;
+    this.href = "";
+    this.target = "";
+    this.rel = "";
+    this.title = "";
+    this.options = [];
+    this.parentNode = null;
+    this.scrollTop = 0;
+    this.scrollHeight = 0;
+  }
+  set className(val) {
+    this.classList.set = new Set(String(val || "").split(/\s+/).filter(Boolean));
+  }
+  get className() {
+    return Array.from(this.classList.set).join(" ");
+  }
+  set textContent(val) {
+    this._textContent = String(val ?? "");
+    this._innerHTML = "";
+    this.children = [];
+    this.childNodes = [];
+  }
+  get textContent() {
+    if (this.childNodes.length > 0) {
+      return this.childNodes.map((c) => c.textContent).join("");
+    }
+    return this._textContent;
+  }
+  set innerHTML(val) {
+    this._innerHTML = String(val ?? "");
+    const parsed = parseHtmlFragment(this._innerHTML);
+    this.childNodes = parsed.childNodes;
+    this.children = parsed.children;
+    for (const ch of this.children) {
+      ch.parentNode = this;
+    }
+  }
+  get innerHTML() {
+    return this._innerHTML;
+  }
+  appendChild(child) {
+    if (child && child.isText) {
+      this.childNodes.push(child);
+      return child;
+    }
+    child.parentNode = this;
+    this.childNodes.push(child);
+    this.children.push(child);
+    if (this.tagName === "SELECT" && child.tagName === "OPTION") {
+      this.options.push(child);
+    }
+    return child;
+  }
+  replaceChildren(...nodes) {
+    this._innerHTML = "";
+    this._textContent = "";
+    this.children = [];
+    this.childNodes = [];
+    this.options = [];
+    for (const node of nodes) {
+      if (node.tagName === "FRAGMENT") {
+        for (const ch of node.children) this.appendChild(ch);
+      } else {
+        this.appendChild(node);
+      }
+    }
+  }
+  setAttribute(k, v) { this.attributes[String(k).toLowerCase()] = String(v); }
+  getAttribute(k) { return this.attributes[String(k).toLowerCase()] ?? null; }
+  addEventListener(type, fn) {
+    this.listeners[type] = this.listeners[type] || [];
+    this.listeners[type].push(fn);
+  }
+  async dispatch(type, eventObj = {}) {
+    const evt = { preventDefault() {}, stopPropagation() {}, target: this, ...eventObj };
+    for (const fn of this.listeners[type] || []) {
+      await fn(evt);
+    }
+  }
+  requestSubmit() {
+    return this.dispatch("submit");
+  }
+  querySelector(sel) {
+    if (sel === ".btn-label") return new FakeElement("span");
+    return null;
+  }
+  closest() { return null; }
+  focus() {}
+  scrollIntoView() {}
+  remove() {}
+}
+
+const byId = new Map();
+for (const match of html.matchAll(/<([a-zA-Z0-9]+)[^>]*\bid="([^"]+)"[^>]*>/g)) {
+  const tag = match[1];
+  const id = match[2];
+  const el = new FakeElement(tag, id);
+  if (/class="[^"]*\bhidden\b/.test(match[0])) el.classList.add("hidden");
+  byId.set(id, el);
+}
+
+const fakeDoc = {
+  getElementById(id) {
+    if (!byId.has(id)) byId.set(id, new FakeElement("div", id));
+    return byId.get(id);
+  },
+  createElement(tag) { return new FakeElement(tag); },
+  createDocumentFragment() { return new FakeElement("fragment"); },
+  querySelectorAll() { return []; },
+};
+
+function findElements(node, pred, out = []) {
+  if (pred(node)) out.push(node);
+  for (const ch of node.children || []) findElements(ch, pred, out);
+  return out;
+}
+
+function assertNoDangerousDom(rootNode, contextLabel) {
+  const all = findElements(rootNode, () => true);
+  for (const el of all) {
+    assert.notEqual(el.tagName, "SCRIPT", `Unexpected <script> element in ${contextLabel}`);
+    assert.notEqual(el.tagName, "IMG", `Unexpected <img> element in ${contextLabel}`);
+    assert.notEqual(el.tagName, "SVG", `Unexpected <svg> element in ${contextLabel}`);
+    assert.notEqual(el.tagName, "IFRAME", `Unexpected <iframe> element in ${contextLabel}`);
+    for (const attrName of Object.keys(el.attributes || {})) {
+      assert.equal(
+        attrName.toLowerCase().startsWith("on"),
+        false,
+        `Unexpected event handler attribute ${attrName} on <${el.tagName}> in ${contextLabel}`
+      );
+    }
+    if (el.tagName === "A") {
+      const href = String(el.href || el.attributes.href || "");
+      assert.equal(/javascript:/i.test(href), false, `Unsafe javascript: href in ${contextLabel}: ${href}`);
+      assert.equal(href.includes('"'), false, `Unsafe quote in href in ${contextLabel}: ${href}`);
+    }
+  }
+}
+
+let nextScanResponse = null;
+let nextScansList = [];
+let nextAssistantResponse = null;
+
+global.window = {
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  location: { href: "" },
+};
+global.document = fakeDoc;
+global.localStorage = { getItem: () => null, setItem() {} };
+global.requestAnimationFrame = (fn) => fn();
+global.fetch = async (url, opts = {}) => {
+  if (url === "/api/scans") {
+    return { ok: true, json: async () => ({ scans: nextScansList }) };
+  }
+  if (url === "/api/scan") {
+    return { ok: true, json: async () => nextScanResponse };
+  }
+  if (url === "/api/assistant/chat") {
+    return { ok: true, json: async () => nextAssistantResponse };
+  }
+  throw new Error("Unexpected fetch: " + url);
+};
+
+eval(appJs);
+"""
+
+    full_script = prelude_js + "\n" + test_body_js
+    proc = subprocess.run(
+        ["node", "-e", full_script],
+        env={
+            **dict(
+                __import__("os").environ,
+                INDEX_HTML_PATH=index_html_path,
+                APP_JS_PATH=app_js_path,
+            )
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert expected_marker in proc.stdout
+
+
+def test_hostile_scan_fixture_xss_all_panels() -> None:
+    test_body = r"""
+(async () => {
+  const PAYLOAD_IMG = '<img src=x onerror=alert(1)>';
+  const PAYLOAD_SCRIPT = '"><script>alert(1)</script>';
+  const COMBINED = `${PAYLOAD_IMG} ${PAYLOAD_SCRIPT}`;
+
+  byId.get("authorizedCheck").checked = true;
+  byId.get("targetInput").value = "hostile.example";
+
+  nextScansList = [
+    {
+      scan_id: 42,
+      hostname: `hostile.example ${COMBINED}`,
+      scanned_at: "2026-12-26T12:00:00Z",
+      posture_score: 40,
+    },
+  ];
+
+  nextScanResponse = {
+    scan_id: 42,
+    target: `https://hostile.example/${COMBINED}`,
+    hostname: `hostile.example ${COMBINED}`,
+    scanned_at: "2026-12-26T12:00:00Z",
+    http_tls: {
+      reachable: true,
+      final_url: `https://hostile.example/${COMBINED}`,
+      status_code: 200,
+      https_supported: true,
+      tls_version: `TLSv1.3 ${COMBINED}`,
+      cipher_suite: `TLS_AES_256_GCM_SHA384 ${COMBINED}`,
+      cert_status: "valid",
+      cert_issuer: `Issuer ${COMBINED}`,
+      cert_subject: `CN=${COMBINED}`,
+      cert_valid_until: "2027-01-01",
+      cert_days_remaining: 180,
+      http_redirects_to_https: true,
+      waf_detected: true,
+      waf_signals: [PAYLOAD_IMG, PAYLOAD_SCRIPT],
+      headers: {
+        Server: COMBINED,
+      },
+      security_headers: {
+        "Strict-Transport-Security": `max-age=60; ${COMBINED}`,
+        "Content-Security-Policy": null,
+      },
+      server_banners: {
+        Server: COMBINED,
+        "X-Powered-By": COMBINED,
+      },
+    },
+    dns: {
+      records: {
+        A: ["93.184.216.34"],
+        AAAA: [],
+        MX: [],
+        NS: [],
+        TXT: [PAYLOAD_IMG, PAYLOAD_SCRIPT],
+        CNAME: [],
+      },
+      subdomains: [`sub-${PAYLOAD_IMG}.hostile.example`, `sub-${PAYLOAD_SCRIPT}.hostile.example`],
+    },
+    whois: {
+      registrar: `Registrar ${COMBINED}`,
+      creation_date: "2020-01-01",
+      expiration_date: "2027-01-01",
+      days_until_expiration: 180,
+      domain_age_days: 2000,
+      dnssec_status: "signed",
+      nameservers: [`ns1.${PAYLOAD_IMG}`, `ns2.${PAYLOAD_SCRIPT}`],
+      error: `WHOIS note ${COMBINED}`,
+    },
+    open_ports: [
+      {
+        port: 80,
+        service: `HTTP ${COMBINED}`,
+        state: "open",
+        is_sensitive: false,
+        banner: `Banner ${COMBINED}`,
+      },
+    ],
+    tech_stack: [
+      {
+        name: `Nginx ${COMBINED}`,
+        category: `Web Server ${COMBINED}`,
+        version: `1.22.1 ${COMBINED}`,
+        evidence: `Server: ${COMBINED}`,
+      },
+    ],
+    passive_checks: {
+      robots_txt: { present: true, disallow_count: 1 },
+      security_txt: { present: true, path: `/.well-known/security.txt ${COMBINED}` },
+      exposed_paths: [{ path: `/.env ${COMBINED}`, status_code: 200, exposed: true }],
+      mixed_content: [`http://insecure.example/${COMBINED}`],
+      cookies: [
+        {
+          name: PAYLOAD_IMG,
+          is_session_cookie: true,
+          secure: false,
+          httponly: false,
+          samesite: PAYLOAD_SCRIPT,
+        },
+        {
+          name: PAYLOAD_SCRIPT,
+          is_session_cookie: false,
+          secure: true,
+          httponly: true,
+          samesite: "Strict",
+        },
+      ],
+    },
+    cve_lookup_status: "ok",
+    cve_results: {
+      cve_lookup_status: "ok",
+      matches: [
+        {
+          tech_name: "Nginx",
+          version: "1.22.1",
+          product: "nginx",
+          cves: [
+            {
+              cve_id: "CVE-2023-44487",
+              cvss_score: 7.5,
+              cvss_severity: "HIGH",
+              description: `Hostile CVE desc ${COMBINED}`,
+            },
+          ],
+        },
+      ],
+      notes: [],
+      errors: [],
+    },
+    takeover_check_status: "ok",
+    takeover_results: {
+      takeover_check_status: "ok",
+      checked_count: 1,
+      candidates: [
+        {
+          subdomain: `takeover.hostile.example ${COMBINED}`,
+          cname: `${COMBINED}.github.io`,
+          service: `GitHub Pages ${COMBINED}`,
+          signal: "nxdomain",
+          nxdomain: true,
+        },
+      ],
+      notes: [],
+      errors: [],
+    },
+    email_auth_status: "ok",
+    email_auth: {
+      email_auth_status: "ok",
+      domain: "hostile.example",
+      does_not_send_mail: false,
+      null_mx: false,
+      spf: { status: "ok", records: [`v=spf1 ${COMBINED} -all`], all_qualifier: "-", dns_lookup_count: 1 },
+      dkim: { status: "ok", checked_selectors: ["default"], selectors_found: [{ selector: "default", key_type: "rsa", record: `v=DKIM1; p=${COMBINED}`, revoked: false }] },
+      dmarc: { status: "ok", records: [`v=DMARC1; p=reject; rua=${COMBINED}`], policy: "reject", pct: 100, rua: [] },
+      notes: [],
+      errors: [],
+    },
+    caa_status: "ok",
+    caa: {
+      caa_status: "ok",
+      domain: "hostile.example",
+      apex_domain: "hostile.example",
+      resolved_domain: "hostile.example",
+      inherited: false,
+      issue: [
+        { raw: `0 issue "${PAYLOAD_IMG}"`, value: PAYLOAD_IMG, issuer: PAYLOAD_IMG, deny_all: false },
+        { raw: `0 issue "${PAYLOAD_SCRIPT}"`, value: PAYLOAD_SCRIPT, issuer: PAYLOAD_SCRIPT, deny_all: false },
+      ],
+      issuewild: [],
+      iodef: [],
+      unknown_critical_tags: [],
+      malformed_records: [],
+      deny_all: false,
+      notes: [],
+      errors: [],
+    },
+    hsts_preload_status: "ok",
+    hsts_preload: {
+      hsts_preload_status: "ok",
+      list_status: "not_preloaded",
+      header_present: true,
+      header_value: `max-age=60; ${COMBINED}`,
+      max_age: 60,
+      max_age_valid: false,
+      include_subdomains: false,
+      preload: false,
+    },
+    advisor_status: "ok",
+    advisor_results: {
+      advisor_status: "ok",
+      suggestions: [
+        {
+          suggestion: `Check server header ${COMBINED}`,
+          rationale: `Rationale ${COMBINED}`,
+          maps_to_module: "http_tls",
+          risk_tier: "passive",
+        },
+      ],
+    },
+    score: {
+      posture_score: 40,
+      exposure_risk_score: 60,
+      grade: "F",
+      risk_level: "High",
+      total_deductions: 60,
+      findings_count: 1,
+      severity_counts: { Critical: 0, High: 1, Medium: 0, Low: 0, Info: 0 },
+      cdn_waf_detected: true,
+      findings: [
+        {
+          rule_id: `RULE_${COMBINED}`,
+          category: `Category ${COMBINED}`,
+          severity: "High extra-injected-class",
+          points_deducted: 10,
+          title: `Finding ${COMBINED}`,
+          evidence: `Evidence ${COMBINED}`,
+          remediation: `Remediation ${COMBINED}`,
+        },
+      ],
+    },
+    errors: [],
+  };
+
+  await byId.get("scanForm").dispatch("submit");
+
+  const panelChecks = [
+    ["headersChecklist", byId.get("headersChecklist")],
+    ["dnsRecordsContainer", byId.get("dnsRecordsContainer")],
+    ["subdomainsContainer", byId.get("subdomainsContainer")],
+    ["cookiesTableBody", byId.get("cookiesTableBody")],
+    ["whoisDetails", byId.get("whoisDetails")],
+    ["caaResultsBody", byId.get("caaResultsBody")],
+    ["takeoverResultsBody", byId.get("takeoverResultsBody")],
+    ["cveResultsBody", byId.get("cveResultsBody")],
+    ["emailAuthResultsBody", byId.get("emailAuthResultsBody")],
+    ["tlsDetails", byId.get("tlsDetails")],
+    ["hstsPreloadValue", byId.get("hstsPreloadValue")],
+    ["techStackContainer", byId.get("techStackContainer")],
+    ["portsTableBody", byId.get("portsTableBody")],
+    ["passiveSignals", byId.get("passiveSignals")],
+    ["findingsTableBody", byId.get("findingsTableBody")],
+    ["advisorSuggestionsList", byId.get("advisorSuggestionsList")],
+    ["wafSignalsList", byId.get("wafSignalsList")],
+    ["historyList", byId.get("historyList")],
+  ];
+
+  for (const [name, panel] of panelChecks) {
+    assertNoDangerousDom(panel, name);
+    assert.equal(
+      panel.textContent.includes(PAYLOAD_IMG),
+      true,
+      `Panel ${name} missing literal payload ${PAYLOAD_IMG}; got: ${panel.textContent}`
+    );
+    assert.equal(
+      panel.textContent.includes(PAYLOAD_SCRIPT),
+      true,
+      `Panel ${name} missing literal payload ${PAYLOAD_SCRIPT}; got: ${panel.textContent}`
+    );
+  }
+
+  // Severity class attribute must not accept injected extra class tokens
+  const findingBadges = findElements(byId.get("findingsTableBody"), (n) => n.classList.contains("badge"));
+  assert.equal(findingBadges.length, 1);
+  assert.equal(findingBadges[0].classList.contains("extra-injected-class"), false);
+  assert.equal(findingBadges[0].classList.contains("badge-info"), true);
+
+  // Canary check: verify the test harness DOM parser actually catches unescaped XSS payloads
+  const canaryEl = new FakeElement("div");
+  canaryEl.innerHTML = '<div><img src=x onerror=alert(1)></div>';
+  assert.throws(() => assertNoDangerousDom(canaryEl, "canary-img"));
+  canaryEl.innerHTML = '<span title=""><script>alert(1)</script>">x</span>';
+  assert.throws(() => assertNoDangerousDom(canaryEl, "canary-script"));
+
+  // Verify escapeHtml handles &, <, >, ", ', null, 0, and arrays cleanly
+  nextScanResponse = {
+    ...nextScanResponse,
+    whois: {
+      registrar: null,
+      days_until_expiration: 0,
+      domain_age_days: null,
+      dnssec_status: "signed",
+      nameservers: ["ns1.<img src=x>", "ns2.&'\"<>"],
+      error: null,
+    },
+    score: {
+      ...nextScanResponse.score,
+      findings: [
+        {
+          rule_id: "ESCAPE_TEST",
+          category: "Cat & ' \" < >",
+          severity: "Low",
+          points_deducted: 0,
+          title: null,
+          evidence: ["arr&1", "<arr2>"],
+          remediation: "Fix 'quotes' & \"angles\" < >",
+        },
+      ],
+    },
+  };
+  await byId.get("scanForm").dispatch("submit");
+  assertNoDangerousDom(byId.get("whoisDetails"), "whoisDetails-edge");
+  assertNoDangerousDom(byId.get("findingsTableBody"), "findingsTableBody-edge");
+  assert.equal(byId.get("whoisDetails").textContent.includes("0 day(s)"), true);
+  assert.equal(byId.get("whoisDetails").textContent.includes("ns1.<img src=x>, ns2.&'\"<>"), true);
+  assert.equal(byId.get("findingsTableBody").textContent.includes("Cat & ' \" < >"), true);
+  assert.equal(byId.get("findingsTableBody").textContent.includes("-0"), true);
+  assert.equal(byId.get("findingsTableBody").textContent.includes("arr&1,<arr2>"), true);
+  const lowBadges = findElements(byId.get("findingsTableBody"), (n) => n.classList.contains("badge"));
+  assert.equal(lowBadges.length, 1);
+  assert.equal(lowBadges[0].classList.contains("badge-low"), true);
+
+  console.log("HOSTILE_FIXTURE_PASSED");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    _run_app_js_node_test(test_body, "HOSTILE_FIXTURE_PASSED")
+
+
+def test_assistant_tab_renders_html_reply_as_plain_text_and_fixes_action_labels() -> None:
+    test_body = r"""
+(async () => {
+  const assistantInput = byId.get("assistantInput");
+  const assistantForm = byId.get("assistantForm");
+  const assistantMessages = byId.get("assistantMessages");
+
+  const rawReply = "Use strict headers: <b>x</b> <img src=x onerror=alert(1)>";
+  nextAssistantResponse = {
+    reply: rawReply,
+    proposed_actions: [
+      {
+        label: "<b>Raw Model Label</b>",
+        rationale: "Re-scan after fix <script>alert(1)</script>",
+        action: "run_scan",
+      },
+      {
+        label: "<img src=x onerror=alert(1)> Export",
+        rationale: "Download scan JSON",
+        action: "export_json",
+      },
+      {
+        label: "Evil Action",
+        rationale: "Should be dropped",
+        action: "delete_everything",
+      },
+    ],
+    scan_id: 7,
+  };
+
+  assistantInput.value = "How do I harden headers?";
+  await assistantForm.dispatch("submit");
+
+  assertNoDangerousDom(assistantMessages, "assistantMessages");
+
+  // Ensure <b>x</b> was NOT parsed into a <b> DOM node
+  const boldTags = findElements(assistantMessages, (n) => n.tagName === "B");
+  assert.equal(boldTags.length, 0, "Assistant reply must not render <b> as HTML element");
+
+  const botMsgs = findElements(assistantMessages, (n) => n.classList.contains("assistant-msg-bot"));
+  assert.equal(botMsgs.length, 1);
+  const bodyEl = findElements(botMsgs[0], (n) => n.classList.contains("assistant-msg-body"))[0];
+  assert.equal(bodyEl.innerHTML, "");
+  assert.equal(bodyEl.textContent, rawReply);
+
+  // Proposed action buttons must use fixed validated labels, not raw model item.label
+  const actionButtons = findElements(botMsgs[0], (n) => n.classList.contains("assistant-action-btn"));
+  assert.equal(actionButtons.length, 2);
+  assert.equal(actionButtons[0].textContent, "Re-run Scan");
+  assert.equal(actionButtons[1].textContent, "Export JSON");
+  assert.equal(assistantMessages.textContent.includes("Raw Model Label"), false);
+
+  console.log("ASSISTANT_PLAIN_TEXT_PASSED");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    _run_app_js_node_test(test_body, "ASSISTANT_PLAIN_TEXT_PASSED")
+
+
+def test_cve_links_reject_quotes_and_javascript_urls() -> None:
+    test_body = r"""
+(async () => {
+  byId.get("authorizedCheck").checked = true;
+  byId.get("targetInput").value = "example.com";
+
+  nextScanResponse = {
+    scan_id: 99,
+    target: "https://example.com",
+    hostname: "example.com",
+    scanned_at: "2026-12-26T12:00:00Z",
+    http_tls: { reachable: true, https_supported: true, waf_signals: [], headers: {}, security_headers: {}, server_banners: {} },
+    dns: { records: {}, subdomains: [] },
+    whois: {},
+    open_ports: [],
+    tech_stack: [{ name: "Nginx", category: "Web Server", version: "1.22.1" }],
+    passive_checks: { cookies: [], exposed_paths: [] },
+    cve_lookup_status: "ok",
+    cve_results: {
+      cve_lookup_status: "ok",
+      matches: [
+        {
+          tech_name: "Nginx",
+          version: "1.22.1",
+          product: "nginx",
+          cves: [
+            {
+              cve_id: "CVE-2023-44487",
+              cvss_score: 7.5,
+              cvss_severity: "HIGH",
+              description: "Valid CVE link",
+            },
+            {
+              cve_id: 'CVE-2023-99999" onclick="alert(1)',
+              cvss_score: 8.0,
+              cvss_severity: "HIGH",
+              description: "Quote injection in ID",
+            },
+            {
+              cve_id: "javascript:alert(1)",
+              cvss_score: 9.0,
+              cvss_severity: "CRITICAL",
+              description: "javascript URI as ID",
+            },
+            {
+              cve_id: "CVE-2023-1234/javascript:alert(1)",
+              cvss_score: 5.0,
+              cvss_severity: "MEDIUM",
+              description: "Mixed javascript URI in ID",
+            },
+          ],
+        },
+      ],
+      notes: [],
+      errors: [],
+    },
+    takeover_check_status: "skipped",
+    takeover_results: { takeover_check_status: "skipped", checked_count: 0, candidates: [], notes: [], errors: [] },
+    advisor_status: "skipped_no_key",
+    advisor_results: { advisor_status: "skipped_no_key", suggestions: [] },
+    score: {
+      posture_score: 80,
+      exposure_risk_score: 20,
+      grade: "B",
+      risk_level: "Low",
+      total_deductions: 20,
+      findings_count: 0,
+      severity_counts: {},
+      cdn_waf_detected: false,
+      findings: [],
+    },
+    errors: [],
+  };
+
+  await byId.get("scanForm").dispatch("submit");
+
+  const cveBody = byId.get("cveResultsBody");
+  assertNoDangerousDom(cveBody, "cveResultsBody");
+
+  const links = findElements(cveBody, (n) => n.tagName === "A");
+  assert.equal(links.length, 1, "Only the valid CVE-2023-44487 should render as a clickable link");
+  assert.equal(links[0].href, "https://nvd.nist.gov/vuln/detail/CVE-2023-44487");
+  assert.equal(links[0].textContent, "CVE-2023-44487");
+
+  // Invalid IDs still appear as plain text spans, never as <a> links
+  assert.equal(cveBody.textContent.includes('CVE-2023-99999" onclick="alert(1)'), true);
+  assert.equal(cveBody.textContent.includes("javascript:alert(1)"), true);
+  assert.equal(cveBody.textContent.includes("CVE-2023-1234/javascript:alert(1)"), true);
+
+  console.log("CVE_LINK_VALIDATION_PASSED");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    _run_app_js_node_test(test_body, "CVE_LINK_VALIDATION_PASSED")
 
 
 def test_api_scan_accepts_skip_cve_and_skip_takeover_flags_on_and_off(tmp_path, monkeypatch) -> None:

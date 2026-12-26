@@ -10,7 +10,15 @@
   const SIDEBAR_STORAGE_KEY = "postureguard.sidebarCollapsed";
   const MAX_ASSISTANT_HISTORY_TURNS = 10;
   const MAX_ASSISTANT_MESSAGE_LENGTH = 2000;
-  const ALLOWED_ASSISTANT_ACTIONS = new Set(["run_scan", "view_scan", "export_json", "none"]);
+  const ASSISTANT_ACTION_LABELS = Object.freeze({
+    run_scan: "Re-run Scan",
+    view_scan: "View Scan",
+    export_json: "Export JSON",
+    none: "Advisory Note",
+  });
+  const ALLOWED_ASSISTANT_ACTIONS = new Set(Object.keys(ASSISTANT_ACTION_LABELS));
+  const ALLOWED_SEVERITY_CLASSES = new Set(["critical", "high", "medium", "low", "info", "ok"]);
+  const VALID_CVE_ID_RE = /^CVE-\d{4}-\d{4,}$/i;
   const mobileMediaQuery = window.matchMedia("(max-width: 900px)");
 
   const appShell = document.getElementById("appShell");
@@ -202,8 +210,9 @@
   }
 
   function severityBadge(severity) {
-    const key = String(severity || "Info").toLowerCase();
-    return `<span class="badge badge-${escapeHtml(key)}">${escapeHtml(severity)}</span>`;
+    const rawKey = String(severity || "Info").trim().toLowerCase();
+    const key = ALLOWED_SEVERITY_CLASSES.has(rawKey) ? rawKey : "info";
+    return `<span class="badge badge-${key}">${escapeHtml(severity)}</span>`;
   }
 
   function scoreColor(score) {
@@ -356,7 +365,7 @@
     const types = ["A", "AAAA", "MX", "NS", "TXT", "CNAME"];
     recordsContainer.innerHTML = types
       .map((rtype) => {
-        const vals = records[rtype] || [];
+        const vals = Array.isArray(records[rtype]) ? records[rtype] : [];
         const body = vals.length
           ? `<ul>${vals.map((v) => `<li>${escapeHtml(v)}</li>`).join("")}</ul>`
           : `<div class="muted">None recorded</div>`;
@@ -368,7 +377,8 @@
   function renderWhoisAndTech(scan) {
     const whois = scan.whois || {};
     const whoisEl = document.getElementById("whoisDetails");
-    const nsText = (whois.nameservers || []).length ? whois.nameservers.join(", ") : "N/A";
+    const nameservers = Array.isArray(whois.nameservers) ? whois.nameservers : [];
+    const nsText = nameservers.length ? nameservers.join(", ") : "N/A";
     const rows = [
       ["Registrar", whois.registrar || "N/A"],
       ["Creation Date", whois.creation_date || "N/A"],
@@ -402,6 +412,7 @@
 
     const grouped = {};
     for (const item of techList) {
+      if (!item || typeof item !== "object") continue;
       const cat = item.category || "Other";
       grouped[cat] = grouped[cat] || [];
       grouped[cat].push(item);
@@ -647,6 +658,14 @@
     container.appendChild(ul);
   }
 
+  function buildSafeNvdUrl(cveId) {
+    const clean = String(cveId ?? "").trim();
+    if (!clean || /^javascript:/i.test(clean) || !VALID_CVE_ID_RE.test(clean)) {
+      return null;
+    }
+    return `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(clean.toUpperCase())}`;
+  }
+
   function renderCveTable(container, matches) {
     const rows = [];
     for (const match of matches) {
@@ -708,13 +727,21 @@
 
       const idTd = document.createElement("td");
       idTd.className = "mono";
-      const link = document.createElement("a");
-      link.href = `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(row.cveId)}`;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.className = "nvd-link";
-      link.textContent = row.cveId;
-      idTd.appendChild(link);
+      const safeNvdUrl = buildSafeNvdUrl(row.cveId);
+      if (safeNvdUrl) {
+        const link = document.createElement("a");
+        link.href = safeNvdUrl;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.className = "nvd-link";
+        link.textContent = row.cveId;
+        idTd.appendChild(link);
+      } else {
+        const span = document.createElement("span");
+        span.className = "cve-id-text";
+        span.textContent = row.cveId;
+        idTd.appendChild(span);
+      }
       tr.appendChild(idTd);
 
       const cvssTd = document.createElement("td");
@@ -1641,20 +1668,20 @@
     if (status === "skipped_no_key") {
       advisorNotice.textContent =
         "AI advisor disabled (no GEMINI_API_KEY configured). Core posture scanning runs identically without it.";
-      advisorSuggestionsList.innerHTML = "";
+      advisorSuggestionsList.textContent = "";
       return;
     }
 
     if (status === "skipped") {
       advisorNotice.textContent = "AI advisor was skipped for this scan.";
-      advisorSuggestionsList.innerHTML = "";
+      advisorSuggestionsList.textContent = "";
       return;
     }
 
     if (status === "unavailable") {
       advisorNotice.textContent =
         "AI advisor was unavailable (timeout, rate limit, or invalid response). Posture results above are unaffected.";
-      advisorSuggestionsList.innerHTML = "";
+      advisorSuggestionsList.textContent = "";
       return;
     }
 
@@ -1663,14 +1690,15 @@
       : "Advisory only — suggestions never execute automatically.";
     advisorNotice.textContent = privacyHint;
 
-    if (!suggestions.length) {
+    const validSuggestions = suggestions.filter((item) => item && typeof item === "object");
+    if (!validSuggestions.length) {
       advisorSuggestionsList.innerHTML = `<p class="empty-hint">No additional follow-up steps suggested.</p>`;
       return;
     }
 
-    advisorSuggestionsList.innerHTML = suggestions
+    advisorSuggestionsList.innerHTML = validSuggestions
       .map((item) => {
-        const mod = typeof item.maps_to_module === "string" ? item.maps_to_module : null;
+        const mod = typeof item.maps_to_module === "string" ? item.maps_to_module.trim() : null;
         const actionMeta = mod && Object.prototype.hasOwnProperty.call(ADVISOR_MODULE_ACTIONS, mod)
           ? ADVISOR_MODULE_ACTIONS[mod]
           : null;
@@ -1824,6 +1852,10 @@
         if (!item || typeof item !== "object") continue;
         const actionType = String(item.action || "").trim().toLowerCase();
         if (!ALLOWED_ASSISTANT_ACTIONS.has(actionType)) continue;
+        const fixedLabel = Object.prototype.hasOwnProperty.call(ASSISTANT_ACTION_LABELS, actionType)
+          ? ASSISTANT_ACTION_LABELS[actionType]
+          : null;
+        if (!fixedLabel) continue;
 
         const card = document.createElement("div");
         card.className = "assistant-action-card";
@@ -1834,13 +1866,14 @@
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "secondary-btn assistant-action-btn";
-        btn.textContent = String(item.label || actionType);
+        btn.textContent = fixedLabel;
         btn.dataset.assistantAction = actionType;
         if (item.rationale) {
           btn.dataset.rationale = String(item.rationale);
         }
-        if (scanId !== null && scanId !== undefined) {
-          btn.dataset.scanId = String(scanId);
+        const numericScanId = scanId !== null && scanId !== undefined ? Number(scanId) : null;
+        if (Number.isInteger(numericScanId) && numericScanId > 0) {
+          btn.dataset.scanId = String(numericScanId);
         }
 
         const badge = document.createElement("span");
@@ -1918,19 +1951,20 @@
       }
 
       historyList.innerHTML = scans
-        .map(
-          (item) => `
-        <div class="history-item" data-scan-id="${escapeHtml(item.scan_id)}">
+        .map((item) => {
+          const safeId = Number.isInteger(Number(item.scan_id)) ? String(Number(item.scan_id)) : "";
+          return `
+        <div class="history-item" data-scan-id="${escapeHtml(safeId)}">
           <div class="history-meta">
             <div class="history-host">${escapeHtml(item.hostname)}</div>
             <div class="history-date">${escapeHtml(String(item.scanned_at).slice(0, 19).replace("T", " "))}</div>
           </div>
           <div class="history-right">
             <span class="history-score">${escapeHtml(item.posture_score)}</span>
-            <button class="history-del" data-delete-id="${escapeHtml(item.scan_id)}" title="Delete scan">&times;</button>
+            <button class="history-del" data-delete-id="${escapeHtml(safeId)}" title="Delete scan">&times;</button>
           </div>
-        </div>`
-        )
+        </div>`;
+        })
         .join("");
 
       if (activeScan) {
@@ -1942,8 +1976,13 @@
   }
 
   async function loadScanById(scanId) {
+    const numericId = Number(scanId);
+    if (!Number.isInteger(numericId) || numericId <= 0) {
+      showBanner("Invalid scan ID.", "error");
+      return;
+    }
     try {
-      const resp = await fetch(`/api/scans/${scanId}`);
+      const resp = await fetch(`/api/scans/${encodeURIComponent(String(numericId))}`);
       const data = await resp.json();
       if (!resp.ok) {
         showBanner(data.error || "Failed to load scan.", "error");
@@ -2021,7 +2060,8 @@
     if (delBtn) {
       event.stopPropagation();
       const id = Number(delBtn.dataset.deleteId);
-      await fetch(`/api/scans/${id}`, { method: "DELETE" });
+      if (!Number.isInteger(id) || id <= 0) return;
+      await fetch(`/api/scans/${encodeURIComponent(String(id))}`, { method: "DELETE" });
       if (activeScan && Number(activeScan.scan_id) === id) {
         activeScan = null;
         dashboardBody.classList.add("hidden");
@@ -2190,11 +2230,12 @@
     }
 
     if (action === "export_json") {
-      if (!resolvedScanId) {
+      const numericId = Number(resolvedScanId);
+      if (!Number.isInteger(numericId) || numericId <= 0) {
         showBanner("Select a scan first to export JSON.", "error");
         return;
       }
-      window.location.href = `/api/scans/${encodeURIComponent(resolvedScanId)}/export?format=json`;
+      window.location.href = `/api/scans/${encodeURIComponent(String(numericId))}/export?format=json`;
       return;
     }
 
@@ -2231,13 +2272,15 @@
   });
 
   exportJsonBtn.addEventListener("click", () => {
-    if (!activeScan || !activeScan.scan_id) return;
-    window.location.href = `/api/scans/${activeScan.scan_id}/export?format=json`;
+    const numericId = activeScan && Number(activeScan.scan_id);
+    if (!Number.isInteger(numericId) || numericId <= 0) return;
+    window.location.href = `/api/scans/${encodeURIComponent(String(numericId))}/export?format=json`;
   });
 
   exportMdBtn.addEventListener("click", () => {
-    if (!activeScan || !activeScan.scan_id) return;
-    window.location.href = `/api/scans/${activeScan.scan_id}/export?format=markdown`;
+    const numericId = activeScan && Number(activeScan.scan_id);
+    if (!Number.isInteger(numericId) || numericId <= 0) return;
+    window.location.href = `/api/scans/${encodeURIComponent(String(numericId))}/export?format=markdown`;
   });
 
   initSidebar();

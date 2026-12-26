@@ -12,8 +12,10 @@ A modular, defensive-only passive reconnaissance, configuration auditing, and se
 ## Setup
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
+
+For the optional Gemini AI advisor and assistant, create a `.env` file at the project root with `GEMINI_API_KEY=...` (no quotes or trailing spaces). Never commit `.env` (it is gitignored) or hardcode API keys in source files.
 
 ## Usage
 
