@@ -82,6 +82,16 @@ def test_index_html_has_skip_checkboxes_and_result_panels(tmp_path) -> None:
         "originDiscoveryResultsBody",
         "hstsPreloadDetails",
         "hstsPreloadValue",
+        "securityTxtCard",
+        "securityTxtStatusBadge",
+        "securityTxtSignedBadge",
+        "securityTxtBody",
+        "headerGradeChip",
+        "headerGradeCard",
+        "headerGradeBadge",
+        "headerGradeSummary",
+        "headerGradeTableBody",
+        "headerGradeDisclaimer",
     ):
         assert required_id in parser.by_id, f"Missing element #{required_id}"
 
@@ -165,6 +175,8 @@ def test_app_js_keeps_advisor_module_actions_and_never_uses_unescaped_innerhtml(
             "breachLeak",
             "originDiscovery",
             "hstsPreload",
+            "headerGrade",
+            "securityTxt",
             "assistant",
         ):
             assert forbidden_target not in line
@@ -1403,6 +1415,7 @@ def test_hostile_scan_fixture_xss_all_panels() -> None:
     ["techStackContainer", byId.get("techStackContainer")],
     ["portsTableBody", byId.get("portsTableBody")],
     ["passiveSignals", byId.get("passiveSignals")],
+    ["securityTxtBody", byId.get("securityTxtBody")],
     ["findingsTableBody", byId.get("findingsTableBody")],
     ["advisorSuggestionsList", byId.get("advisorSuggestionsList")],
     ["wafSignalsList", byId.get("wafSignalsList")],

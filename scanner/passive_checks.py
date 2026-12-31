@@ -9,6 +9,7 @@ from urllib.parse import urljoin
 import requests
 
 from scanner import HTTP_TIMEOUT_SECONDS, USER_AGENT, detect_waf_or_rate_limit
+from scanner.security_txt import MAX_BYTES as SECURITY_TXT_MAX_BYTES, parse_security_txt
 
 _SESSION_COOKIE_RE = re.compile(
     r"(?:sess|session|sid|auth|token|jwt|phpsessid|jsessionid|asp\.net_sessionid|connect\.sid|laravel_session|_rails_session)",
@@ -116,32 +117,123 @@ def verify_sensitive_signature(
     return False, None
 
 
+def _is_html_response(content_type: str, text: str) -> bool:
+    """Return True if an HTTP response appears to be an HTML document / soft-404."""
+    ct_lower = (content_type or "").lower()
+    if "text/html" in ct_lower or "application/xhtml+xml" in ct_lower:
+        return True
+    head_lower = (text or "")[:1024].lower()
+    return "<html" in head_lower or "<!doctype" in head_lower
+
+
+def _is_security_txt_content_type_ok(content_type: str | None) -> bool:
+    """Check whether Content-Type is text/plain with charset=utf-8 per RFC 9116."""
+    if not content_type:
+        return False
+    parts = [part.strip().lower() for part in str(content_type).split(";") if part.strip()]
+    if not parts or parts[0] != "text/plain":
+        return False
+    for param in parts[1:]:
+        if "=" in param:
+            key, val = param.split("=", 1)
+            if key.strip() == "charset" and val.strip().strip("\"'") == "utf-8":
+                return True
+    return False
+
+
 def _safe_fetch_bounded(
     url: str,
     verify_ssl: bool,
     timeout: float,
     max_bytes: int = 8192,
-) -> tuple[int | None, str, dict[str, str], str, str | None]:
+    *,
+    allow_redirects: bool = False,
+    return_meta: bool = False,
+) -> tuple[Any, ...]:
     headers = {"User-Agent": USER_AGENT}
     try:
-        resp = requests.get(url, headers=headers, timeout=timeout, allow_redirects=False, stream=True, verify=verify_ssl)
+        resp = requests.get(
+            url,
+            headers=headers,
+            timeout=timeout,
+            allow_redirects=allow_redirects,
+            stream=True,
+            verify=verify_ssl,
+        )
         status = resp.status_code
         resp_headers = dict(resp.headers)
         ct = resp.headers.get("Content-Type", "")
+        raw_final_url = getattr(resp, "url", None)
+        final_url = raw_final_url if isinstance(raw_final_url, str) and raw_final_url.strip() else url
+
+        redirects: list[dict[str, Any]] = []
+        redirected_to_http = False
+        raw_history = getattr(resp, "history", None)
+        if isinstance(raw_history, (list, tuple)) and raw_history:
+            for hop in raw_history:
+                hop_url = getattr(hop, "url", None)
+                hop_status = getattr(hop, "status_code", None)
+                hop_headers = getattr(hop, "headers", None)
+                hop_loc = hop_headers.get("Location") if hasattr(hop_headers, "get") else None
+                if isinstance(hop_loc, str) and hop_loc.strip():
+                    base_hop = hop_url if isinstance(hop_url, str) and hop_url else url
+                    resolved_loc = urljoin(base_hop, hop_loc.strip())
+                    if resolved_loc.lower().startswith("http://"):
+                        redirected_to_http = True
+                redirects.append(
+                    {
+                        "url": hop_url if isinstance(hop_url, str) else None,
+                        "status_code": hop_status if isinstance(hop_status, int) else None,
+                        "location": hop_loc if isinstance(hop_loc, str) else None,
+                    }
+                )
+        if final_url.lower().startswith("http://") and (url.lower().startswith("https://") or redirects):
+            redirected_to_http = True
+        if status in {301, 302, 303, 307, 308}:
+            loc = resp_headers.get("Location") or resp_headers.get("location")
+            if isinstance(loc, str) and loc.strip() and urljoin(final_url, loc.strip()).lower().startswith("http://"):
+                redirected_to_http = True
+
         chunks: list[bytes] = []
         read_len = 0
+        truncated = False
         for chunk in resp.iter_content(chunk_size=1024):
             if not chunk:
                 continue
             rem = max_bytes - read_len
             if rem <= 0:
+                truncated = True
                 break
-            chunks.append(chunk[:rem])
-            read_len += len(chunks[-1])
+            if len(chunk) > rem:
+                chunks.append(chunk[:rem])
+                read_len += rem
+                truncated = True
+                break
+            chunks.append(chunk)
+            read_len += len(chunk)
         resp.close()
-        text = b"".join(chunks).decode(resp.encoding or "utf-8", errors="replace")
+        encoding = resp.encoding if isinstance(getattr(resp, "encoding", None), str) and resp.encoding else "utf-8"
+        text = b"".join(chunks).decode(encoding, errors="replace")
+        if return_meta:
+            meta = {
+                "final_url": final_url,
+                "redirects": redirects,
+                "redirected_to_http": redirected_to_http,
+                "truncated": truncated,
+                "bytes_read": read_len,
+            }
+            return status, ct, resp_headers, text, None, meta
         return status, ct, resp_headers, text, None
     except requests.RequestException as exc:
+        if return_meta:
+            meta = {
+                "final_url": url,
+                "redirects": [],
+                "redirected_to_http": False,
+                "truncated": False,
+                "bytes_read": 0,
+            }
+            return None, "", {}, "", str(exc), meta
         return None, "", {}, "", str(exc)
 
 
@@ -226,7 +318,22 @@ def run_passive_checks(
     if not reachable:
         return {
             "robots_txt": {"present": False, "status_code": None, "disallow_count": 0},
-            "security_txt": {"present": False, "status_code": None, "url": None},
+            "security_txt": {
+                "present": False,
+                "status_code": None,
+                "path": None,
+                "location": None,
+                "final_url": None,
+                "https": False,
+                "content_type_ok": False,
+                "content_type": None,
+                "redirected_to_http": False,
+                "redirects": [],
+                "waf_blocked": False,
+                "waf_signals": [],
+                "status": "unreachable",
+                "parsed": None,
+            },
             "exposed_paths": [],
             "mixed_content": mixed_content,
             "cookies": cookies,
@@ -250,18 +357,62 @@ def run_passive_checks(
     sec_present = False
     sec_status: int | None = None
     sec_url_found: str | None = None
-    for sec_path in ("/.well-known/security.txt", "/security.txt"):
+    sec_location: str | None = None
+    sec_final_url: str | None = None
+    sec_https = False
+    sec_content_type_ok = False
+    sec_content_type: str | None = None
+    sec_redirected_to_http = False
+    sec_redirects: list[dict[str, Any]] = []
+    sec_parsed: dict[str, Any] | None = None
+    sec_waf_signals: list[str] = []
+
+    for loc_label, sec_path in (
+        ("well-known", "/.well-known/security.txt"),
+        ("legacy", "/security.txt"),
+    ):
         candidate = urljoin(final_url, sec_path)
-        s_status, s_ct, s_headers, s_text, _ = _safe_fetch_bounded(candidate, verify_ssl=verify_ssl, timeout=timeout)
+        s_status, s_ct, s_headers, s_text, _, s_meta = _safe_fetch_bounded(
+            candidate,
+            verify_ssl=verify_ssl,
+            timeout=timeout,
+            max_bytes=SECURITY_TXT_MAX_BYTES + 1,
+            allow_redirects=True,
+            return_meta=True,
+        )
         sec_status = s_status
+        s_final = str(s_meta.get("final_url") or candidate)
         s_waf = detect_waf_or_rate_limit(s_status, s_headers)
         if s_waf:
             waf_signals.extend(s_waf)
+            sec_waf_signals.extend(s_waf)
             affected_paths.append(sec_path)
-        if s_status == 200 and "text/html" not in s_ct.lower() and "contact:" in s_text.lower():
+        if s_status == 200 and not _is_html_response(s_ct, s_text):
             sec_present = True
             sec_url_found = sec_path
+            sec_location = loc_label
+            sec_final_url = s_final
+            sec_https = s_final.lower().startswith("https://")
+            sec_content_type = s_ct or None
+            sec_content_type_ok = _is_security_txt_content_type_ok(s_ct)
+            sec_redirected_to_http = bool(s_meta.get("redirected_to_http", False))
+            sec_redirects = list(s_meta.get("redirects") or [])
+            sec_parsed = parse_security_txt(s_text, fetched_url=s_final)
             break
+
+    unique_sec_waf = list(dict.fromkeys(sec_waf_signals))
+    sec_waf_blocked = (not sec_present) and bool(unique_sec_waf)
+    if sec_present and sec_parsed is not None:
+        if sec_parsed.get("status") == "too_large":
+            sec_overall_status = "too_large"
+        elif (sec_parsed.get("expires") or {}).get("status") == "expired":
+            sec_overall_status = "expired"
+        else:
+            sec_overall_status = str(sec_parsed.get("status") or "invalid")
+    elif sec_waf_blocked:
+        sec_overall_status = "unknown"
+    else:
+        sec_overall_status = "missing"
 
     exposed_paths = [
         _check_exposed_path(final_url, path, verify_ssl=verify_ssl, timeout=timeout)
@@ -293,6 +444,17 @@ def run_passive_checks(
             "present": sec_present,
             "status_code": sec_status,
             "path": sec_url_found,
+            "location": sec_location,
+            "final_url": sec_final_url,
+            "https": sec_https,
+            "content_type_ok": sec_content_type_ok,
+            "content_type": sec_content_type,
+            "redirected_to_http": sec_redirected_to_http,
+            "redirects": sec_redirects,
+            "waf_blocked": sec_waf_blocked,
+            "waf_signals": unique_sec_waf,
+            "status": sec_overall_status,
+            "parsed": sec_parsed,
         },
         "exposed_paths": exposed_paths,
         "mixed_content": mixed_content,

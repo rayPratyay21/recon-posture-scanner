@@ -68,6 +68,16 @@
   const originDiscoveryCaveat = document.getElementById("originDiscoveryCaveat");
   const originDiscoveryResultsBody = document.getElementById("originDiscoveryResultsBody");
   const hstsPreloadValue = document.getElementById("hstsPreloadValue");
+  const headerGradeChip = document.getElementById("headerGradeChip");
+  const headerGradeBadge = document.getElementById("headerGradeBadge");
+  const headerGradeSummary = document.getElementById("headerGradeSummary");
+  const headerGradeTableBody = document.getElementById("headerGradeTableBody");
+  const headerGradeDisclaimer = document.getElementById("headerGradeDisclaimer");
+  const securityTxtStatusBadge = document.getElementById("securityTxtStatusBadge");
+  const securityTxtSignedBadge = document.getElementById("securityTxtSignedBadge");
+  const securityTxtBody = document.getElementById("securityTxtBody");
+  const HEADER_GRADE_DISCLAIMER =
+    "Not an official Mozilla score. Subset of Observatory tests; may differ from the live Observatory result.";
   const advisorPanel = document.getElementById("advisorPanel");
   const advisorStatusBadge = document.getElementById("advisorStatusBadge");
   const advisorNotice = document.getElementById("advisorNotice");
@@ -248,6 +258,31 @@
     document.getElementById("postureScoreValue").textContent = String(clamped);
   }
 
+  function headerGradeBadgeClass(grade) {
+    const g = String(grade || "").trim().toUpperCase();
+    if (!g || g === "NOT_GRADED" || g === "NOT GRADED") return "badge-info";
+    if (g.startsWith("A")) return "badge-ok";
+    if (g.startsWith("B")) return "badge-low";
+    if (g.startsWith("C")) return "badge-medium";
+    if (g.startsWith("D")) return "badge-high";
+    return "badge-critical";
+  }
+
+  function formatHeaderGradeChipText(hg) {
+    if (!hg || typeof hg !== "object" || !hg.grade || hg.grade === "not_graded") {
+      return "Headers: Not graded";
+    }
+    const scorePart = hg.score !== null && hg.score !== undefined ? ` (${Number(hg.score)})` : "";
+    const partialPart = hg.partial ? " · partial" : "";
+    return `Headers: ${String(hg.grade)}${scorePart}${partialPart}`;
+  }
+
+  function truncateHeaderEvidence(text, maxLen = 200) {
+    const str = String(text ?? "");
+    if (str.length <= maxLen) return str;
+    return `${str.slice(0, maxLen - 3)}...`;
+  }
+
   function renderOverview(scan) {
     const score = scan.score || {};
     const dns = scan.dns || {};
@@ -266,6 +301,21 @@
     renderScoreRing(score.posture_score ?? 0);
     document.getElementById("exposureScoreText").textContent =
       `Exposure Risk: ${score.exposure_risk_score ?? 0}/100`;
+
+    if (headerGradeChip) {
+      const hg = scan.header_grade;
+      if (hg && typeof hg === "object" && Object.keys(hg).length > 0) {
+        headerGradeChip.classList.remove("hidden");
+        headerGradeChip.className = `badge header-grade-chip ${headerGradeBadgeClass(hg.grade)}`;
+        headerGradeChip.textContent = formatHeaderGradeChipText(hg);
+        headerGradeChip.title = String(hg.disclaimer || HEADER_GRADE_DISCLAIMER);
+      } else {
+        headerGradeChip.classList.remove("hidden");
+        headerGradeChip.className = "badge badge-info header-grade-chip";
+        headerGradeChip.textContent = "Headers: Not graded";
+        headerGradeChip.title = HEADER_GRADE_DISCLAIMER;
+      }
+    }
 
     const riskEl = document.getElementById("riskLevelValue");
     riskEl.textContent = score.risk_level || "—";
@@ -563,6 +613,390 @@
     hstsPreloadValue.appendChild(directivesWrap);
   }
 
+  function buildSafeHttpsUrl(rawValue) {
+    const clean = String(rawValue ?? "").trim();
+    if (!clean || /[\s"'<>\\]/.test(clean) || !/^https:\/\//i.test(clean)) {
+      return null;
+    }
+    try {
+      const parsedUrl = new URL(clean);
+      if (parsedUrl.protocol !== "https:" || !parsedUrl.hostname) {
+        return null;
+      }
+      return parsedUrl.href;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function createSecurityTxtValueNode(rawValue) {
+    const text = String(rawValue ?? "");
+    const safeHref = buildSafeHttpsUrl(text);
+    if (safeHref) {
+      const link = document.createElement("a");
+      link.href = safeHref;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.className = "nvd-link mono";
+      link.textContent = text.trim();
+      return link;
+    }
+    const span = document.createElement("span");
+    span.className = "mono";
+    span.textContent = text;
+    return span;
+  }
+
+  function appendSecurityTxtKvRow(dl, labelText, buildValueFn) {
+    const dt = document.createElement("dt");
+    dt.textContent = labelText;
+    const dd = document.createElement("dd");
+    buildValueFn(dd);
+    dl.appendChild(dt);
+    dl.appendChild(dd);
+  }
+
+  function appendSecurityTxtValuesList(dd, values, emptyLabel = "None") {
+    const items = Array.isArray(values) ? values.filter((v) => v !== null && v !== undefined && String(v) !== "") : [];
+    if (!items.length) {
+      const empty = document.createElement("span");
+      empty.className = "muted";
+      empty.textContent = emptyLabel;
+      dd.appendChild(empty);
+      return;
+    }
+    const ul = document.createElement("ul");
+    ul.className = "security-txt-values-list";
+    for (const val of items) {
+      const li = document.createElement("li");
+      li.appendChild(createSecurityTxtValueNode(val));
+      ul.appendChild(li);
+    }
+    dd.appendChild(ul);
+  }
+
+  function formatSecurityTxtIssue(issue) {
+    if (issue && typeof issue === "object") {
+      const code = issue.code ? `[${String(issue.code)}] ` : "";
+      const msg = String(issue.message || "");
+      const line = issue.line ? ` (${String(issue.line)})` : "";
+      return `${code}${msg}${line}`.trim();
+    }
+    return String(issue ?? "");
+  }
+
+  function renderSecurityTxtCard(scan) {
+    if (!securityTxtBody || !securityTxtStatusBadge) return;
+    securityTxtBody.replaceChildren();
+
+    const passive = (scan && scan.passive_checks) || {};
+    const secTxt = passive.security_txt || {};
+    const parsed = secTxt.parsed && typeof secTxt.parsed === "object" ? secTxt.parsed : null;
+    const expires = parsed && parsed.expires && typeof parsed.expires === "object" ? parsed.expires : null;
+    const fields = parsed && parsed.fields && typeof parsed.fields === "object" ? parsed.fields : {};
+
+    const rawStatus = String(secTxt.status || "").trim().toLowerCase();
+    const hasWafBlock = Boolean(
+      rawStatus === "unknown"
+      || secTxt.waf_blocked
+      || (!secTxt.present && Array.isArray(secTxt.waf_signals) && secTxt.waf_signals.length > 0)
+    );
+
+    let statusLabel = "Missing";
+    let statusBadgeClass = "badge-low";
+    if (hasWafBlock) {
+      statusLabel = "Unknown (blocked)";
+      statusBadgeClass = "badge-medium";
+    } else if (rawStatus === "unreachable") {
+      statusLabel = "Unknown (blocked)";
+      statusBadgeClass = "badge-info";
+    } else if (!secTxt.present) {
+      statusLabel = "Missing";
+      statusBadgeClass = "badge-low";
+    } else if (rawStatus === "too_large" || (parsed && parsed.status === "too_large")) {
+      statusLabel = "Too large";
+      statusBadgeClass = "badge-medium";
+    } else if (rawStatus === "expired" || (expires && expires.status === "expired")) {
+      statusLabel = "Expired";
+      statusBadgeClass = "badge-medium";
+    } else if (rawStatus === "invalid" || (parsed && parsed.status === "invalid")) {
+      statusLabel = "Invalid";
+      statusBadgeClass = "badge-high";
+    } else {
+      statusLabel = "Valid";
+      statusBadgeClass = "badge-ok";
+    }
+
+    securityTxtStatusBadge.className = `badge ${statusBadgeClass}`;
+    securityTxtStatusBadge.textContent = statusLabel;
+
+    if (securityTxtSignedBadge) {
+      if (secTxt.present && parsed && parsed.status !== "too_large" && rawStatus !== "too_large") {
+        securityTxtSignedBadge.classList.remove("hidden");
+        securityTxtSignedBadge.className = "badge badge-info";
+        securityTxtSignedBadge.textContent = parsed.signed ? "Signed (unverified)" : "Unsigned (unverified)";
+      } else {
+        securityTxtSignedBadge.classList.add("hidden");
+        securityTxtSignedBadge.textContent = "";
+      }
+    }
+
+    const dl = document.createElement("dl");
+    dl.className = "kv-list";
+
+    appendSecurityTxtKvRow(dl, "Location", (dd) => {
+      if (secTxt.present) {
+        const loc = secTxt.location ? String(secTxt.location) : "";
+        const path = secTxt.path ? String(secTxt.path) : "";
+        const text = loc && path ? `${loc} (${path})` : (loc || path || "Present");
+        const span = document.createElement("span");
+        span.className = "mono";
+        span.textContent = text;
+        dd.appendChild(span);
+      } else {
+        const span = document.createElement("span");
+        span.className = "muted";
+        span.textContent = hasWafBlock ? "Blocked / unverified" : "Not found at /.well-known/security.txt or /security.txt";
+        dd.appendChild(span);
+      }
+    });
+
+    if (secTxt.final_url) {
+      appendSecurityTxtKvRow(dl, "Final URL", (dd) => {
+        dd.appendChild(createSecurityTxtValueNode(secTxt.final_url));
+        const metaWrap = document.createElement("div");
+        metaWrap.className = "security-txt-meta-badges";
+        if (typeof secTxt.https === "boolean") {
+          const httpsBadge = document.createElement("span");
+          httpsBadge.className = secTxt.https && !secTxt.redirected_to_http ? "badge badge-ok" : "badge badge-high";
+          httpsBadge.textContent = secTxt.https && !secTxt.redirected_to_http ? "HTTPS" : "HTTP / Redirected to HTTP";
+          metaWrap.appendChild(httpsBadge);
+        }
+        if (typeof secTxt.content_type_ok === "boolean") {
+          const ctBadge = document.createElement("span");
+          ctBadge.className = secTxt.content_type_ok ? "badge badge-ok" : "badge badge-info";
+          ctBadge.textContent = secTxt.content_type_ok ? "text/plain; charset=utf-8" : "Wrong/Missing Content-Type";
+          metaWrap.appendChild(ctBadge);
+        }
+        if (metaWrap.children.length) {
+          dd.appendChild(metaWrap);
+        }
+      });
+    }
+
+    if (parsed && (parsed.status === "too_large" || rawStatus === "too_large")) {
+      appendSecurityTxtKvRow(dl, "Size Limit", (dd) => {
+        dd.textContent = String(
+          parsed.too_large_reason || "File exceeds RFC 9116 section 5.4 size limits (32 KB, 1,000 lines, or 2,048 chars/field)."
+        );
+      });
+    } else if (parsed) {
+      appendSecurityTxtKvRow(dl, "Expires", (dd) => {
+        const expVal = expires && expires.value ? String(expires.value) : null;
+        const expDays = expires && expires.days_remaining !== null && expires.days_remaining !== undefined
+          ? Number(expires.days_remaining)
+          : null;
+        const expStatus = expires && expires.status ? String(expires.status) : "missing";
+        if (expVal) {
+          const daysPart = expDays !== null && !Number.isNaN(expDays) ? ` (${expDays} days remaining)` : "";
+          dd.textContent = `${expVal}${daysPart} — ${expStatus}`;
+        } else {
+          dd.textContent = `Missing (${expStatus})`;
+        }
+      });
+
+      appendSecurityTxtKvRow(dl, "Contacts", (dd) => appendSecurityTxtValuesList(dd, fields.contact));
+      appendSecurityTxtKvRow(dl, "Policy", (dd) => appendSecurityTxtValuesList(dd, fields.policy));
+      appendSecurityTxtKvRow(dl, "Acknowledgments", (dd) => appendSecurityTxtValuesList(dd, fields.acknowledgments));
+      appendSecurityTxtKvRow(dl, "Hiring", (dd) => appendSecurityTxtValuesList(dd, fields.hiring));
+      appendSecurityTxtKvRow(dl, "Encryption", (dd) => appendSecurityTxtValuesList(dd, fields.encryption));
+
+      const canonicals = Array.isArray(fields.canonical) ? fields.canonical : [];
+      if (canonicals.length) {
+        appendSecurityTxtKvRow(dl, "Canonical", (dd) => {
+          appendSecurityTxtValuesList(dd, canonicals);
+          if (parsed.canonical_matches_url === false) {
+            const note = document.createElement("div");
+            note.className = "record-subnote";
+            note.textContent = "Fetched URL is not listed in Canonical.";
+            dd.appendChild(note);
+          }
+        });
+      }
+
+      const langs = Array.isArray(fields.preferred_languages) ? fields.preferred_languages : [];
+      if (langs.length) {
+        appendSecurityTxtKvRow(dl, "Preferred-Languages", (dd) => {
+          dd.textContent = langs.join(", ");
+        });
+      }
+
+      const unknownFields = Array.isArray(parsed.unknown_fields) ? parsed.unknown_fields : [];
+      if (unknownFields.length) {
+        appendSecurityTxtKvRow(dl, "Unknown Fields", (dd) => {
+          dd.textContent = unknownFields.join(", ");
+        });
+      }
+
+      const errorsList = Array.isArray(parsed.errors) ? parsed.errors.map(formatSecurityTxtIssue).filter(Boolean) : [];
+      appendSecurityTxtKvRow(dl, "Errors", (dd) => {
+        if (!errorsList.length) {
+          const ok = document.createElement("span");
+          ok.className = "muted";
+          ok.textContent = "None";
+          dd.appendChild(ok);
+        } else {
+          appendPlainMessagesList(dd, errorsList, "panel-errors-list");
+        }
+      });
+
+      const warningsList = Array.isArray(parsed.warnings) ? parsed.warnings.map(formatSecurityTxtIssue).filter(Boolean) : [];
+      appendSecurityTxtKvRow(dl, "Warnings", (dd) => {
+        if (!warningsList.length) {
+          const ok = document.createElement("span");
+          ok.className = "muted";
+          ok.textContent = "None";
+          dd.appendChild(ok);
+        } else {
+          appendPlainMessagesList(dd, warningsList, "panel-notes-list");
+        }
+      });
+    }
+
+    securityTxtBody.appendChild(dl);
+  }
+
+  function renderHeaderGradeCard(scan) {
+    if (!headerGradeTableBody || !headerGradeBadge) return;
+    headerGradeTableBody.replaceChildren();
+
+    const hg = (scan && scan.header_grade) || {};
+    const disclaimer = String(hg.disclaimer || HEADER_GRADE_DISCLAIMER);
+    if (headerGradeDisclaimer) {
+      headerGradeDisclaimer.textContent = disclaimer;
+    }
+
+    if (!hg || typeof hg !== "object" || !hg.grade) {
+      headerGradeBadge.className = "badge badge-info";
+      headerGradeBadge.textContent = "Not graded";
+      if (headerGradeSummary) {
+        headerGradeSummary.textContent = "";
+        headerGradeSummary.classList.add("hidden");
+      }
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 4;
+      td.className = "empty-hint";
+      td.textContent = "No Observatory-style header grade recorded for this scan.";
+      tr.appendChild(td);
+      headerGradeTableBody.appendChild(tr);
+      return;
+    }
+
+    const gradeStr = String(hg.grade);
+    const tests = Array.isArray(hg.tests) ? hg.tests : [];
+    const naCount = hg.not_assessed_count !== undefined && hg.not_assessed_count !== null
+      ? Number(hg.not_assessed_count)
+      : tests.filter((t) => t && t.status === "not_assessed").length;
+
+    headerGradeBadge.className = `badge ${headerGradeBadgeClass(gradeStr)}`;
+    if (gradeStr === "not_graded") {
+      headerGradeBadge.textContent = "Not graded";
+    } else {
+      const scoreText = hg.score !== null && hg.score !== undefined ? ` (${Number(hg.score)})` : "";
+      const partialText = hg.partial
+        ? ` — partial (${naCount} ${naCount === 1 ? "test" : "tests"} not assessed)`
+        : "";
+      headerGradeBadge.textContent = `${gradeStr}${scoreText}${partialText}`;
+    }
+
+    if (headerGradeSummary) {
+      if (gradeStr === "not_graded") {
+        headerGradeSummary.textContent = String(hg.not_graded_reason || "Main-page response was not obtained or was blocked.");
+      } else {
+        const penScore = hg.score_after_penalties !== null && hg.score_after_penalties !== undefined
+          ? `${Number(hg.score_after_penalties)}/100`
+          : "N/A";
+        const bonusStr = hg.bonus_applied ? "Yes" : "No";
+        headerGradeSummary.textContent = `Score after penalties: ${penScore} | Bonuses applied: ${bonusStr}`;
+      }
+      headerGradeSummary.classList.remove("hidden");
+    }
+
+    if (!tests.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 4;
+      td.className = "empty-hint";
+      td.textContent = "No per-header tests recorded.";
+      tr.appendChild(td);
+      headerGradeTableBody.appendChild(tr);
+      return;
+    }
+
+    for (const item of tests) {
+      if (!item || typeof item !== "object") continue;
+      const isNotAssessed = String(item.status || "").toLowerCase() === "not_assessed";
+      const tr = document.createElement("tr");
+      if (isNotAssessed) {
+        tr.className = "row-not-assessed";
+      }
+
+      const nameTd = document.createElement("td");
+      nameTd.textContent = String(item.name || "");
+      tr.appendChild(nameTd);
+
+      const resTd = document.createElement("td");
+      const code = document.createElement("code");
+      code.className = "record-code";
+      code.textContent = String(item.result || "");
+      resTd.appendChild(code);
+      if (isNotAssessed && item.reason) {
+        const reasonEl = document.createElement("div");
+        reasonEl.className = "record-subnote";
+        reasonEl.textContent = String(item.reason);
+        resTd.appendChild(reasonEl);
+      } else if (item.evidence) {
+        const evEl = document.createElement("div");
+        evEl.className = "record-subnote";
+        evEl.textContent = truncateHeaderEvidence(item.evidence, 200);
+        resTd.appendChild(evEl);
+      }
+      tr.appendChild(resTd);
+
+      const modTd = document.createElement("td");
+      const modBadge = document.createElement("span");
+      const modVal = Number(item.modifier || 0);
+      if (isNotAssessed) {
+        modBadge.className = "badge badge-info";
+        modBadge.textContent = "—";
+      } else if (modVal > 0) {
+        modBadge.className = "badge badge-ok";
+        modBadge.textContent = `+${modVal}`;
+      } else if (modVal === 0) {
+        modBadge.className = "badge badge-info";
+        modBadge.textContent = "0";
+      } else if (modVal <= -20) {
+        modBadge.className = "badge badge-critical";
+        modBadge.textContent = String(modVal);
+      } else {
+        modBadge.className = "badge badge-medium";
+        modBadge.textContent = String(modVal);
+      }
+      modTd.appendChild(modBadge);
+      tr.appendChild(modTd);
+
+      const statusTd = document.createElement("td");
+      const statusBadge = document.createElement("span");
+      statusBadge.className = isNotAssessed ? "badge badge-info" : "badge badge-ok";
+      statusBadge.textContent = isNotAssessed ? "not_assessed" : "assessed";
+      statusTd.appendChild(statusBadge);
+      tr.appendChild(statusTd);
+
+      headerGradeTableBody.appendChild(tr);
+    }
+  }
+
   function renderHttpAndTls(scan) {
     const tls = scan.http_tls || {};
     const tlsEl = document.getElementById("tlsDetails");
@@ -619,13 +1053,11 @@
 
     const passive = scan.passive_checks || {};
     const robots = passive.robots_txt || {};
-    const secTxt = passive.security_txt || {};
     const exposed = (passive.exposed_paths || []).filter((p) => p.exposed);
     const mixed = passive.mixed_content || [];
 
     const passiveRows = [
       ["robots.txt", robots.present ? `Present (${robots.disallow_count} Disallow rules)` : "Not found"],
-      ["security.txt", secTxt.present ? `Present (${secTxt.path})` : "Not found"],
       [
         "Exposed Sensitive Paths",
         exposed.length ? exposed.map((e) => `${e.path} (HTTP ${e.status_code})`).join(", ") : "None exposed",
@@ -635,6 +1067,8 @@
     document.getElementById("passiveSignals").innerHTML = passiveRows
       .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`)
       .join("");
+    renderHeaderGradeCard(scan);
+    renderSecurityTxtCard(scan);
 
     const cookiesBody = document.getElementById("cookiesTableBody");
     const cookies = passive.cookies || [];

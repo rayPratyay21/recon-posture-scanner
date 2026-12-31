@@ -693,6 +693,49 @@ input[type="text"]:focus,
   margin-top: 6px;
 }
 
+.security-txt-card .panel-toolbar {
+  margin-bottom: 8px;
+}
+
+.security-txt-card .panel-toolbar h3 {
+  margin: 0;
+}
+
+.security-txt-values-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.security-txt-meta-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.header-grade-chip {
+  align-self: flex-start;
+  margin-top: 4px;
+  text-transform: none;
+  letter-spacing: 0.01em;
+}
+
+.header-grade-card .panel-toolbar {
+  margin-bottom: 6px;
+}
+
+.header-grade-card .panel-toolbar h3 {
+  margin: 0;
+}
+
+.row-not-assessed {
+  opacity: 0.65;
+  background: rgba(139, 148, 158, 0.06);
+}
+
 .panel-caveat {
   margin: 0 0 10px;
   font-size: 0.84rem;

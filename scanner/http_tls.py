@@ -18,6 +18,7 @@ SECURITY_HEADER_NAMES: tuple[str, ...] = (
     "X-Content-Type-Options",
     "Referrer-Policy",
     "Permissions-Policy",
+    "Cross-Origin-Embedder-Policy",
     "Cross-Origin-Opener-Policy",
     "Cross-Origin-Resource-Policy",
 )

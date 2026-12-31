@@ -28,12 +28,14 @@ from scanner.cve_lookup import lookup_cves_for_tech_stack
 from scanner.db import save_scan
 from scanner.dns_recon import collect_dns_recon
 from scanner.email_auth import collect_email_auth
+from scanner.header_grade import HEADER_GRADE_DISCLAIMER, format_header_grade_label, grade_headers
 from scanner.hsts_preload import collect_hsts_preload, format_preload_status_label
 from scanner.http_tls import inspect_http_and_tls
 from scanner.origin_discovery import UNVERIFIED_CANDIDATE_CAVEAT, collect_origin_discovery
 from scanner.passive_checks import run_passive_checks
 from scanner.port_check import check_common_ports
-from scanner.scorer import score_posture
+from scanner.scorer import _looks_like_waf_block, score_posture
+from scanner.security_txt import summarize_security_txt_display
 from scanner.takeover_check import check_subdomain_takeovers
 from scanner.tech_fingerprint import fingerprint_target
 from scanner.whois_recon import collect_whois
@@ -211,6 +213,19 @@ def run_scan(
             "errors": [],
         }
 
+    cdn_waf_detected = any(t.get("category") == "CDN/WAF" for t in tech_stack)
+    cdn_context = {
+        "cdn_waf_detected": cdn_waf_detected,
+        "waf_interference_suspected": cdn_waf_detected and _looks_like_waf_block(http_tls_result),
+        "waf_detected": bool(http_tls_result.get("waf_detected") or passive_checks.get("waf_detected")),
+    }
+    header_grade = grade_headers(
+        http_tls_result,
+        passive_checks,
+        hsts_preload_result,
+        cdn_context,
+    )
+
     # Discard large HTML snippet before scoring/storage while keeping all parsed signals
     http_tls_clean = {k: v for k, v in http_tls_result.items() if k != "html_snippet"}
 
@@ -284,6 +299,7 @@ def run_scan(
         "origin_discovery_status": origin_discovery_result.get("origin_discovery_status", "not_run"),
         "origin_discovery": origin_discovery_result,
         "http_tls": http_tls_clean,
+        "header_grade": header_grade,
         "open_ports": port_result.get("open_ports") or [],
         "passive_checks": passive_checks,
         "score": score_payload,
@@ -391,6 +407,37 @@ def render_markdown_report(scan_result: dict[str, Any]) -> str:
             f"- HTTP -> HTTPS Redirect: {http_tls.get('http_redirects_to_https')}",
             f"- HSTS Preload: {hsts_preload_label}",
             "",
+        ]
+    )
+
+    header_grade = scan_result.get("header_grade") or {}
+    if header_grade:
+        grade_label = format_header_grade_label(header_grade)
+        lines.extend(
+            [
+                "## Header Grade (Observatory-style header grade)",
+                f"- Grade: {grade_label}",
+                f"- Disclaimer: {header_grade.get('disclaimer') or HEADER_GRADE_DISCLAIMER}",
+            ]
+        )
+        tests = [t for t in (header_grade.get("tests") or []) if isinstance(t, dict)]
+        assessed = [t for t in tests if t.get("status") == "assessed"]
+        not_assessed = [t for t in tests if t.get("status") == "not_assessed"]
+        if assessed:
+            lines.append("- Assessed Tests:")
+            for t in assessed:
+                mod = int(t.get("modifier") or 0)
+                mod_str = f"+{mod}" if mod > 0 else str(mod)
+                lines.append(f"  - **{t.get('name')}**: `{t.get('result')}` ({mod_str})")
+        if not_assessed:
+            lines.append("- Not-Assessed Tests:")
+            for t in not_assessed:
+                reason = str(t.get("reason") or "not assessed").replace("`", "'")
+                lines.append(f"  - **{t.get('name')}**: {reason}")
+        lines.append("")
+
+    lines.extend(
+        [
             "## Domain WHOIS",
             f"- Registrar: {whois_info.get('registrar') or 'N/A'}",
             f"- Creation Date: {whois_info.get('creation_date') or 'N/A'}",
@@ -574,6 +621,55 @@ def render_markdown_report(scan_result: dict[str, Any]) -> str:
                 )
         else:
             lines.append("- Unverified Candidate IPs: None identified")
+
+    passive_checks = scan_result.get("passive_checks") or {}
+    sec_txt = passive_checks.get("security_txt") or {}
+    if sec_txt:
+        summary = summarize_security_txt_display(sec_txt)
+
+        def _safe_md_val(val: str) -> str:
+            return val.replace("`", "'")
+
+        lines.extend(
+            [
+                "",
+                "## security.txt",
+                f"- Validity: {summary['validity_label']}",
+                f"- Location: {summary['location_label']}",
+                f"- Final URL: `{_safe_md_val(str(sec_txt.get('final_url')))}`" if sec_txt.get("final_url") else "- Final URL: N/A",
+                f"- HTTPS: {sec_txt.get('https') if 'https' in sec_txt else 'N/A'} | Content-Type OK: {sec_txt.get('content_type_ok') if 'content_type_ok' in sec_txt else 'N/A'}",
+                f"- Signature: {summary['signature_label']}",
+                f"- Expires: `{_safe_md_val(summary['expires_label'])}`" if summary["expires_value"] else f"- Expires: {summary['expires_label']}",
+                f"- Contacts: {', '.join(f'`{_safe_md_val(c)}`' for c in summary['contacts']) if summary['contacts'] else 'None'}",
+                f"- Policy URL: {', '.join(f'`{_safe_md_val(p)}`' for p in summary['policies']) if summary['policies'] else 'None'}",
+            ]
+        )
+        for label, key in (
+            ("Acknowledgments", "acknowledgments"),
+            ("Hiring", "hiring"),
+            ("Encryption", "encryption"),
+        ):
+            vals = summary[key]
+            if vals:
+                lines.append(f"- {label}: {', '.join(f'`{_safe_md_val(v)}`' for v in vals)}")
+        if summary["canonical"]:
+            lines.append(
+                f"- Canonical: {', '.join(f'`{_safe_md_val(c)}`' for c in summary['canonical'])} "
+                f"(matches_url={summary['canonical_matches_url']})"
+            )
+        if summary["preferred_languages"]:
+            lines.append(f"- Preferred-Languages: {', '.join(_safe_md_val(l) for l in summary['preferred_languages'])}")
+        if summary["unknown_fields"]:
+            lines.append(f"- Unknown Fields: {', '.join(_safe_md_val(u) for u in summary['unknown_fields'])}")
+        if summary["too_large_reason"]:
+            lines.append(f"- Size Limit: {_safe_md_val(str(summary['too_large_reason']))}")
+        for heading, items in (("Errors", summary["errors"]), ("Warnings", summary["warnings"])):
+            if items:
+                lines.append(f"- {heading}:")
+                for msg in items:
+                    lines.append(f"  - {_safe_md_val(msg)}")
+            else:
+                lines.append(f"- {heading}: None")
 
     advisor_suggestions = advisor_results.get("suggestions") or []
     if advisor_suggestions:

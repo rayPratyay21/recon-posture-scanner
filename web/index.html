@@ -186,6 +186,7 @@
               <div class="score-details">
                 <span class="card-label">Security Score</span>
                 <span id="exposureScoreText" class="muted">Exposure Risk: 0/100</span>
+                <span id="headerGradeChip" class="badge badge-info header-grade-chip hidden"></span>
               </div>
             </div>
             <div id="cdnWafIndicator" class="cdn-waf-indicator hidden">
@@ -418,6 +419,37 @@
               </div>
             </div>
           </div>
+          <article id="headerGradeCard" class="card top-gap header-grade-card">
+            <div class="panel-toolbar">
+              <h3>Observatory-style Header Grade</h3>
+              <span id="headerGradeBadge" class="badge badge-info">—</span>
+            </div>
+            <p id="headerGradeSummary" class="muted panel-caveat hidden"></p>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Test</th>
+                    <th>Result &amp; Evidence</th>
+                    <th>Modifier</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="headerGradeTableBody"></tbody>
+              </table>
+            </div>
+            <p id="headerGradeDisclaimer" class="muted panel-attribution"></p>
+          </article>
+          <article id="securityTxtCard" class="card top-gap security-txt-card">
+            <div class="panel-toolbar">
+              <h3>security.txt (RFC 9116)</h3>
+              <div class="panel-badges">
+                <span id="securityTxtSignedBadge" class="badge badge-info hidden"></span>
+                <span id="securityTxtStatusBadge" class="badge badge-info">—</span>
+              </div>
+            </div>
+            <div id="securityTxtBody"></div>
+          </article>
         </section>
       </div>
       </div>

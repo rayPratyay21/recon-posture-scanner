@@ -14,8 +14,10 @@ load_dotenv()
 
 from scanner import AuthorizationRequiredError, InvalidTargetError, TIMEOUT_SECONDS
 from scanner.breach_leak import HIBP_ATTRIBUTION
+from scanner.header_grade import HEADER_GRADE_DISCLAIMER, format_header_grade_label
 from scanner.hsts_preload import format_preload_status_label
 from scanner.runner import render_markdown_report, run_scan
+from scanner.security_txt import summarize_security_txt_display
 
 
 def _format_breach_source_status(raw_status: Any) -> str:
@@ -99,6 +101,25 @@ def _print_terminal_summary(result: dict[str, Any]) -> None:
     hsts_preload = result.get("hsts_preload") or {}
     hsts_preload_label = format_preload_status_label(hsts_preload.get("list_status"))
     print(f"   HSTS preload: {hsts_preload_label}")
+    header_grade = result.get("header_grade") or {}
+    if header_grade:
+        grade_label = format_header_grade_label(header_grade)
+        print(f"   Header Grade (Observatory-style header grade): {grade_label}")
+        print(f"   Disclaimer  : {header_grade.get('disclaimer') or HEADER_GRADE_DISCLAIMER}")
+        tests = [t for t in (header_grade.get("tests") or []) if isinstance(t, dict)]
+        assessed = [t for t in tests if t.get("status") == "assessed"]
+        not_assessed = [t for t in tests if t.get("status") == "not_assessed"]
+        if assessed:
+            print("   Assessed Tests:")
+            for t in assessed:
+                mod = int(t.get("modifier") or 0)
+                mod_str = f"+{mod}" if mod > 0 else str(mod)
+                print(f"     - {t.get('name')}: {t.get('result')} ({mod_str})")
+        if not_assessed:
+            print("   Not-Assessed Tests:")
+            for t in not_assessed:
+                reason = t.get("reason") or "not assessed"
+                print(f"     - {t.get('name')}: {reason}")
     print(
         f" Domain WHOIS        : registrar={whois_info.get('registrar') or 'N/A'} | "
         f"expires={whois_info.get('expiration_date') or 'N/A'} "
@@ -181,6 +202,27 @@ def _print_terminal_summary(result: dict[str, Any]) -> None:
                 )
 
     print("-" * 72)
+    sec_txt = (result.get("passive_checks") or {}).get("security_txt") or {}
+    if sec_txt:
+        summary = summarize_security_txt_display(sec_txt)
+        print(" security.txt:")
+        print(f"   Location              : {summary['location_label']}")
+        print(f"   Validity              : {summary['validity_label']}")
+        print(f"   Expires               : {summary['expires_label']}")
+        print(f"   Contacts              : {', '.join(summary['contacts']) if summary['contacts'] else 'None'}")
+        print(f"   Policy URL            : {', '.join(summary['policies']) if summary['policies'] else 'None'}")
+        print(f"   Signature             : {summary['signature_label']}")
+        if summary["too_large_reason"]:
+            print(f"   Size Limit            : {summary['too_large_reason']}")
+        for heading, items in (("Errors", summary["errors"]), ("Warnings", summary["warnings"])):
+            if items:
+                print(f"   {heading}:")
+                for msg in items:
+                    print(f"     - {msg}")
+            else:
+                print(f"   {heading:21} : None")
+        print("-" * 72)
+
     print(" FINDINGS & DEDUCTIONS:")
     if not findings:
         print("  [OK] No security posture deductions recorded.")

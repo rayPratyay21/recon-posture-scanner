@@ -41,6 +41,7 @@ MAX_CVE_TOTAL_DEDUCTION: int = 40
 TAKEOVER_POINTS_PER_CANDIDATE: int = 15
 MAX_TAKEOVER_TOTAL_DEDUCTION: int = 45
 MAX_EMAIL_AUTH_TOTAL_DEDUCTION: int = 40
+MAX_SECURITY_TXT_TOTAL_DEDUCTION: int = 8
 _WAF_BLOCK_ERROR_SIGNATURES: tuple[str, ...] = (
     "handshake failure",
     "handshake_failure",
@@ -410,6 +411,331 @@ def _evaluate_exposed_paths(passive_checks: dict[str, Any], findings: list[Findi
                 title=f"Publicly accessible sensitive path: {path}",
                 evidence=f"GET/HEAD {path} returned HTTP {status_code} matching {sig}.",
                 remediation=f"Immediately restrict public web access to {path}, remove sensitive artifacts from web root, and rotate any potentially exposed credentials.",
+            )
+        )
+
+
+def _quote_security_txt_line(prefix: str, line: str | None, fallback: str) -> str:
+    """Format evidence quoting the offending security.txt line, truncated to 200 chars."""
+    raw = str(line or "").strip()
+    if not raw:
+        return fallback
+    quoted = raw if len(raw) <= 200 else raw[:197] + "..."
+    text = f"{prefix}'{quoted}'"
+    if len(text) > 200:
+        return text[:197] + "..."
+    return text
+
+
+def _first_matching_line(items: list[Any], *, codes: set[str] | None = None, exclude_codes: set[str] | None = None) -> str | None:
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("code") or "")
+        if codes is not None and code not in codes:
+            continue
+        if exclude_codes is not None and code in exclude_codes:
+            continue
+        line = item.get("line")
+        if isinstance(line, str) and line.strip():
+            return line.strip()
+    return None
+
+
+def _evaluate_security_txt(passive_checks: dict[str, Any], findings: list[Finding]) -> None:
+    """Evaluate RFC 9116 security.txt checks and cap module deductions at -8."""
+    sec_txt = passive_checks.get("security_txt")
+    if not sec_txt or not isinstance(sec_txt, dict):
+        return
+
+    overall_status = str(sec_txt.get("status") or "").strip().lower()
+    if overall_status == "unreachable":
+        return
+
+    category = "Security Policy (security.txt)"
+    present = bool(sec_txt.get("present", False))
+
+    if not present:
+        waf_unknown = bool(
+            sec_txt.get("waf_blocked")
+            or overall_status == "unknown"
+            or (sec_txt.get("waf_signals") or [])
+            or sec_txt.get("status_code") in {403, 429}
+        )
+        if waf_unknown:
+            signals = ", ".join(str(s) for s in (sec_txt.get("waf_signals") or []))
+            detail = f" ({signals})" if signals else f" (HTTP {sec_txt.get('status_code')})"
+            findings.append(
+                Finding(
+                    rule_id="SECTXT_MISSING",
+                    category=category,
+                    severity="Info",
+                    points_deducted=0,
+                    title="security.txt availability unknown due to WAF or rate-limiting",
+                    evidence=f"security.txt paths returned a WAF/rate-limit response{detail}; missing status cannot be confirmed.",
+                    remediation=(
+                        "Verify /.well-known/security.txt directly from an allowlisted IP or review "
+                        "WAF/bot rules on /.well-known/security.txt and /security.txt."
+                    ),
+                )
+            )
+            return
+
+        findings.append(
+            Finding(
+                rule_id="SECTXT_MISSING",
+                category=category,
+                severity="Low",
+                points_deducted=2,
+                title="Missing security.txt file",
+                evidence="Neither /.well-known/security.txt nor /security.txt returned a valid security.txt file.",
+                remediation=(
+                    "Add Contact: mailto:security@example.com and Expires: 2027-12-31T23:59:59Z "
+                    "to /.well-known/security.txt. securitytxt.org can generate one."
+                ),
+            )
+        )
+        return
+
+    raw_findings: list[Finding] = []
+    location = sec_txt.get("location")
+    path = sec_txt.get("path")
+    final_url = sec_txt.get("final_url")
+
+    if location == "legacy" or (not location and path == "/security.txt"):
+        raw_findings.append(
+            Finding(
+                rule_id="SECTXT_LEGACY_LOCATION_ONLY",
+                category=category,
+                severity="Low",
+                points_deducted=1,
+                title="security.txt is served only at legacy /security.txt location",
+                evidence=_quote_security_txt_line(
+                    "Legacy location used: ",
+                    str(final_url or path or "/security.txt"),
+                    "security.txt found at /security.txt while /.well-known/security.txt was missing.",
+                ),
+                remediation=(
+                    "Serve security.txt at /.well-known/security.txt per RFC 9116 (and optionally redirect /security.txt there)."
+                ),
+            )
+        )
+
+    https_ok = sec_txt.get("https")
+    redirected_to_http = bool(sec_txt.get("redirected_to_http", False))
+    final_is_http = isinstance(final_url, str) and final_url.lower().startswith("http://")
+    if https_ok is False or redirected_to_http or final_is_http:
+        reason_prefix = "Redirected to HTTP: " if redirected_to_http else "Fetched over HTTP: "
+        raw_findings.append(
+            Finding(
+                rule_id="SECTXT_NOT_HTTPS",
+                category=category,
+                severity="Low",
+                points_deducted=2,
+                title="security.txt fetched over HTTP or redirected to HTTP",
+                evidence=_quote_security_txt_line(
+                    reason_prefix,
+                    str(final_url or path or ""),
+                    "security.txt was served or redirected over unencrypted HTTP.",
+                ),
+                remediation=(
+                    "Serve /.well-known/security.txt exclusively over HTTPS and ensure redirects stay on HTTPS."
+                ),
+            )
+        )
+
+    parsed = sec_txt.get("parsed")
+    parsed_dict = parsed if isinstance(parsed, dict) else {}
+    parsed_status = str(parsed_dict.get("status") or overall_status or "").lower()
+    too_large = parsed_status == "too_large" or overall_status == "too_large"
+
+    if parsed_dict and not too_large:
+        expires = parsed_dict.get("expires") or {}
+        exp_status = str(expires.get("status") or "").lower()
+        errors = parsed_dict.get("errors") or []
+        warnings = parsed_dict.get("warnings") or []
+
+        if exp_status == "expired":
+            exp_line = _first_matching_line(errors, codes={"expired"}) or (
+                f"Expires: {expires.get('value')}" if expires.get("value") else None
+            )
+            raw_findings.append(
+                Finding(
+                    rule_id="SECTXT_EXPIRED",
+                    category=category,
+                    severity="Medium",
+                    points_deducted=4,
+                    title="security.txt Expires timestamp is in the past",
+                    evidence=_quote_security_txt_line(
+                        "Expired line: ",
+                        exp_line,
+                        "security.txt Expires timestamp is in the past.",
+                    ),
+                    remediation=(
+                        "Update Expires in /.well-known/security.txt to a valid RFC 3339 date less than a year ahead "
+                        "(e.g., Expires: 2027-12-31T23:59:59Z)."
+                    ),
+                )
+            )
+
+        non_expiry_errors = [
+            err for err in errors
+            if not (isinstance(err, dict) and err.get("code") == "expired")
+        ]
+        if non_expiry_errors or (parsed_status == "invalid" and exp_status != "expired"):
+            err_line = _first_matching_line(errors, exclude_codes={"expired"})
+            fallback_msg = "security.txt is missing a valid Contact or Expires field, or failed RFC 9116 validation."
+            if non_expiry_errors and isinstance(non_expiry_errors[0], dict) and non_expiry_errors[0].get("message"):
+                fallback_msg = str(non_expiry_errors[0]["message"])[:200]
+            raw_findings.append(
+                Finding(
+                    rule_id="SECTXT_INVALID",
+                    category=category,
+                    severity="Low",
+                    points_deducted=3,
+                    title="security.txt is present but invalid per RFC 9116",
+                    evidence=_quote_security_txt_line(
+                        "Invalid line: ",
+                        err_line,
+                        fallback_msg,
+                    ),
+                    remediation=(
+                        "Add Contact: mailto:security@example.com and Expires: 2027-12-31T23:59:59Z "
+                        "to /.well-known/security.txt. securitytxt.org can generate one."
+                    ),
+                )
+            )
+
+        days_rem = expires.get("days_remaining")
+        if exp_status == "too_far" or (
+            exp_status == "valid" and isinstance(days_rem, (int, float)) and 0 <= days_rem < 30
+        ):
+            adv_line = _first_matching_line(warnings, codes={"expires_too_far", "expires_soon"}) or (
+                f"Expires: {expires.get('value')}" if expires.get("value") else None
+            )
+            adv_title = (
+                "security.txt Expires is more than a year ahead"
+                if exp_status == "too_far"
+                else f"security.txt expires within 30 days ({int(days_rem)} day(s) remaining)"
+            )
+            raw_findings.append(
+                Finding(
+                    rule_id="SECTXT_EXPIRY_ADVISORY",
+                    category=category,
+                    severity="Info",
+                    points_deducted=0,
+                    title=adv_title,
+                    evidence=_quote_security_txt_line(
+                        "Expires line: ",
+                        adv_line,
+                        adv_title,
+                    ),
+                    remediation=(
+                        "Keep Expires in /.well-known/security.txt less than one year ahead and renew before expiry."
+                    ),
+                )
+            )
+
+        insecure_warnings = [
+            w for w in warnings
+            if isinstance(w, dict)
+            and (w.get("code") == "contact_bare_email" or str(w.get("code") or "").endswith("_insecure_http"))
+        ]
+        if insecure_warnings:
+            bad_uri_line = _first_matching_line(insecure_warnings)
+            raw_findings.append(
+                Finding(
+                    rule_id="SECTXT_INSECURE_OR_MALFORMED_URI",
+                    category=category,
+                    severity="Low",
+                    points_deducted=1,
+                    title="security.txt contains a bare email Contact or insecure http:// URI",
+                    evidence=_quote_security_txt_line(
+                        "Offending line: ",
+                        bad_uri_line,
+                        "security.txt uses a bare email address without mailto: or an insecure http:// URI.",
+                    ),
+                    remediation=(
+                        "Prefix email contacts with mailto: (e.g. Contact: mailto:security@example.com) "
+                        "and use https:// instead of http:// for all web URIs."
+                    ),
+                )
+            )
+
+        if parsed_dict.get("canonical_matches_url") is False:
+            canon_line = _first_matching_line(warnings, codes={"canonical_mismatch"})
+            if not canon_line:
+                canon_list = (parsed_dict.get("fields") or {}).get("canonical") or []
+                canon_line = f"Canonical: {canon_list[0]}" if canon_list else None
+            raw_findings.append(
+                Finding(
+                    rule_id="SECTXT_CANONICAL_MISMATCH",
+                    category=category,
+                    severity="Low",
+                    points_deducted=1,
+                    title="security.txt Canonical field does not list the fetched URL",
+                    evidence=_quote_security_txt_line(
+                        "Canonical line: ",
+                        canon_line,
+                        f"Canonical entries do not match fetched URL '{final_url or path}'.",
+                    ),
+                    remediation=(
+                        f"Add 'Canonical: {final_url or 'https://example.com/.well-known/security.txt'}' "
+                        "(or the primary HTTPS /.well-known/security.txt URL) to /.well-known/security.txt."
+                    ),
+                )
+            )
+
+    advisory_notes: list[str] = []
+    if too_large:
+        reason = str(parsed_dict.get("too_large_reason") or "File exceeds RFC 9116 section 5.4 size limits (too_large).")
+        advisory_notes.append(reason)
+    if sec_txt.get("content_type_ok") is False:
+        ct_val = sec_txt.get("content_type") or "missing"
+        advisory_notes.append(f"Content-Type is '{ct_val}' instead of 'text/plain; charset=utf-8'")
+    if not too_large and parsed_dict and parsed_dict.get("signed") is False:
+        advisory_notes.append("File is unsigned (no OpenPGP clear-signature)")
+
+    if advisory_notes:
+        raw_findings.append(
+            Finding(
+                rule_id="SECTXT_ADVISORY",
+                category=category,
+                severity="Info",
+                points_deducted=0,
+                title="security.txt configuration advisory",
+                evidence="; ".join(advisory_notes)[:200],
+                remediation=(
+                    "Serve /.well-known/security.txt with Content-Type: text/plain; charset=utf-8, "
+                    "within RFC 9116 size limits (<= 32 KB, <= 1,000 lines, <= 2,048 chars/field), "
+                    "and optionally OpenPGP clear-sign the file."
+                ),
+            )
+        )
+
+    ordered = sorted(
+        raw_findings,
+        key=lambda f: (SEVERITY_ORDER.get(f.severity, 99), -f.points_deducted, f.rule_id),
+    )
+    remaining_budget = MAX_SECURITY_TXT_TOTAL_DEDUCTION
+    for item in ordered:
+        base_points = max(0, int(item.points_deducted))
+        deducted = min(base_points, remaining_budget)
+        remaining_budget -= deducted
+        evidence = item.evidence
+        if base_points > 0 and deducted < base_points:
+            cap_suffix = f" (capped at -{deducted} pts, -{MAX_SECURITY_TXT_TOTAL_DEDUCTION} module cap)"
+            if len(evidence) + len(cap_suffix) <= 200:
+                evidence = evidence + cap_suffix
+        findings.append(
+            Finding(
+                rule_id=item.rule_id,
+                category=item.category,
+                severity=item.severity,
+                points_deducted=deducted,
+                title=item.title,
+                evidence=evidence,
+                remediation=item.remediation,
             )
         )
 
@@ -906,6 +1232,7 @@ def score_posture(scan_data: dict[str, Any]) -> dict[str, Any]:
     _evaluate_headers_and_tech(http_tls, headers, tech_stack, findings)
     _evaluate_cookies(passive_checks, findings)
     _evaluate_exposed_paths(passive_checks, findings)
+    _evaluate_security_txt(passive_checks, findings)
     _evaluate_open_ports(
         open_ports,
         findings,

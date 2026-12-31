@@ -77,3 +77,10 @@ pytest -v
 | Cookies | Session/auth cookie missing `HttpOnly` | Medium | -6 |
 | Exposed Paths & Ports | Public `/.env` or `/.git/HEAD` with valid signature | Critical | -25 |
 | Exposed Paths & Ports | Sensitive admin/DB port open (`21, 22, 445, 3306, 3389, 5432`) | High | -10 each |
+
+## Observatory-style Header Grade
+
+In addition to the 0–100 security posture score, the scanner computes a separate **Observatory-style header grade** (`A+` to `F`, or `not_graded`) purely from already-collected HTTP headers, cookies, HTML (`<script src>` SRI), and HSTS preload telemetry. It makes zero extra network requests and never modifies the 0–100 posture score.
+
+- **Attribution:** The scoring rubric and per-header modifier model are reimplemented in original Python based on Mozilla's [mdn/mdn-http-observatory](https://github.com/mdn/mdn-http-observatory) project (MPL-2.0).
+- **Disclaimer:** Not an official Mozilla score. Subset of Observatory tests; may differ from the live Observatory result (for example, CORS requires an active cross-origin probe and is always marked `not_assessed`).

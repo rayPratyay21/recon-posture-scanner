@@ -50,7 +50,27 @@ def _mock_clean_collectors():
     ports_stub = {"checked_ports": [80, 443], "open_ports": [], "errors": []}
     passive_stub = {
         "robots_txt": {"present": False, "status_code": 404, "disallow_count": 0},
-        "security_txt": {"present": False, "status_code": 404, "path": None},
+        "security_txt": {
+            "present": True,
+            "status_code": 200,
+            "path": "/.well-known/security.txt",
+            "location": "well-known",
+            "final_url": "https://example.com/.well-known/security.txt",
+            "https": True,
+            "content_type_ok": True,
+            "status": "valid",
+            "parsed": {
+                "fields": {"contact": ["mailto:security@example.com"], "expires": "2027-06-01T00:00:00Z"},
+                "signed": True,
+                "errors": [],
+                "warnings": [],
+                "unknown_fields": [],
+                "expires": {"value": "2027-06-01T00:00:00Z", "days_remaining": 180, "status": "valid"},
+                "canonical_matches_url": None,
+                "line_count": 2,
+                "status": "valid",
+            },
+        },
         "exposed_paths": [],
         "mixed_content": [],
         "cookies": [],

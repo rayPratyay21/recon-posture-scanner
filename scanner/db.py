@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS scans (
     breach_leak_status TEXT,
     breach_leak_json TEXT,
     origin_discovery_status TEXT,
-    origin_discovery_json TEXT
+    origin_discovery_json TEXT,
+    header_grade_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS whois_records (
@@ -165,6 +166,7 @@ _SCANS_TABLE_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("breach_leak_json", "TEXT"),
     ("origin_discovery_status", "TEXT"),
     ("origin_discovery_json", "TEXT"),
+    ("header_grade_json", "TEXT"),
 )
 
 
@@ -213,8 +215,9 @@ def save_scan(scan_result: dict[str, Any], db_path: str | None = None) -> int:
                 hsts_preload_status, hsts_preload_json,
                 advisor_status, advisor_results_json,
                 breach_leak_status, breach_leak_json,
-                origin_discovery_status, origin_discovery_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                origin_discovery_status, origin_discovery_json,
+                header_grade_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 scan_result["target"],
@@ -247,6 +250,7 @@ def save_scan(scan_result: dict[str, Any], db_path: str | None = None) -> int:
                 json.dumps(scan_result.get("breach_leak") or scan_result.get("breach_leak_results") or {}),
                 scan_result.get("origin_discovery_status"),
                 json.dumps(scan_result.get("origin_discovery") or {}),
+                json.dumps(scan_result.get("header_grade") or {}),
             ),
         )
         scan_id = int(cur.lastrowid)
@@ -461,6 +465,7 @@ def get_scan(scan_id: int, db_path: str | None = None) -> dict[str, Any] | None:
         "breach_leak": json.loads(scan_row["breach_leak_json"]) if scan_row["breach_leak_json"] else {},
         "origin_discovery_status": scan_row["origin_discovery_status"],
         "origin_discovery": json.loads(scan_row["origin_discovery_json"]) if scan_row["origin_discovery_json"] else {},
+        "header_grade": json.loads(scan_row["header_grade_json"]) if scan_row["header_grade_json"] else {},
         "score": {
             "posture_score": scan_row["posture_score"],
             "exposure_risk_score": scan_row["exposure_risk_score"],
